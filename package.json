@@ -1,0 +1,29 @@
+{
+  "name": "region-animator",
+  "version": "1.0.0",
+  "description": "Region Animator - crop bagian gambar, animasikan dengan AI atau efek bawaan, ekspor MP4 loop",
+  "main": "src/main.js",
+  "author": "Region Animator",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64 --publish never",
+    "dist:dir": "electron-builder --dir --publish never"
+  },
+  "build": {
+    "appId": "com.regionanimator.app",
+    "productName": "Region Animator",
+    "directories": { "output": "release" },
+    "files": ["src/**/*", "icon.png", "package.json"],
+    "asarUnpack": ["node_modules/ffmpeg-static/**"],
+    "win": { "target": ["nsis", "portable"], "icon": "icon.ico" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  },
+  "dependencies": {
+    "ffmpeg-static": "^5.2.0"
+  },
+  "devDependencies": {
+    "electron": "^38.0.0",
+    "electron-builder": "^25.1.8"
+  }
+}

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Region Animator</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<aside>
+  <h1>Region Animator</h1>
+
+  <h2>1 · Gambar &amp; crop</h2>
+  <label class="btn" for="fImg">Pilih gambar</label><input id="fImg" type="file" accept="image/*">
+  <p class="hint">Drag di atas gambar untuk memilih area yang mau digerakkan.</p>
+  <button class="sec" id="bCrop" disabled>Simpan crop (PNG)</button>
+
+  <h2>2 · Prompt AI (Gemini / Grok / Veo)</h2>
+  <textarea id="prompt">Animate only the falling snow in this image. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop, 5 seconds.</textarea>
+  <button class="sec" id="bCopy">Salin prompt</button>
+
+  <h2>3 · Klip hasil AI</h2>
+  <label class="btn" for="fVid">Upload klip animasi</label><input id="fVid" type="file" accept="video/*">
+  <button class="sec" id="bClr" disabled>Lepas klip</button>
+
+  <h2>Atau efek bawaan (tanpa AI)</h2>
+  <select id="mode">
+    <option value="none">Tidak ada</option>
+    <option value="snow">Salju</option>
+    <option value="rain">Hujan</option>
+    <option value="spark">Kilau / debu cahaya</option>
+  </select>
+  <label>Jumlah partikel</label><input id="cnt" type="range" min="20" max="600" value="180">
+  <label>Kecepatan</label><input id="spd" type="range" min="1" max="8" value="3">
+  <label>Tepi halus (feather)</label><input id="fth" type="range" min="0" max="60" value="14">
+  <label class="chk"><input type="checkbox" id="box" checked> Tampilkan kotak crop</label>
+
+  <h2>4 · Ekspor MP4</h2>
+  <div class="grid2">
+    <div><label>Panjang loop (dtk)</label><input id="loopSec" type="number" value="8" min="2" max="60"></div>
+    <div><label>FPS</label><select id="fps"><option>24</option><option selected>30</option><option>60</option></select></div>
+  </div>
+  <label>Durasi total (menit, 0 = hanya 1 loop)</label><input id="totalMin" type="number" value="0" min="0" max="600" step="0.5">
+  <button class="sec" id="bAudio">Pilih audio (opsional)</button>
+  <span id="audioName" class="hint"></span>
+  <button id="bRec" disabled>Render MP4</button>
+  <div class="bar"><div id="prog"></div></div>
+  <div id="status"></div>
+</aside>
+<main>
+  <div class="stage"><canvas id="cv" width="960" height="540"></canvas></div>
+  <p class="hint">Efek bawaan dibuat berulang sempurna per “panjang loop”, jadi hasil MP4 bisa diulang berjam-jam tanpa patah. Biarkan jendela tetap terlihat saat render.</p>
+</main>
+<script src="renderer.js"></script>
+</body>
+</html>
