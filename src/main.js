@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, shell, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -10,23 +10,17 @@ if (ffmpegPath) ffmpegPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked')
 let win;
 function createWindow() {
   win = new BrowserWindow({
-    width: 1500,
-    height: 900,
-    minWidth: 1000,
-    minHeight: 640,
+    width: 1500, height: 920, minWidth: 1000, minHeight: 640,
     backgroundColor: '#0a0a0b',
     title: 'Region Animator',
     icon: path.join(__dirname, '..', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true
+      contextIsolation: true, nodeIntegration: false, sandbox: true
     }
   });
   win.loadFile(path.join(__dirname, 'index.html'));
 }
-
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   createWindow();
@@ -34,7 +28,8 @@ app.whenReady().then(() => {
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
-const send = (p) => { if (win && !win.isDestroyed()) win.webContents.send('export:progress', p); };
+const send = (ch, v) => { if (win && !win.isDestroyed()) win.webContents.send(ch, v); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* ---------- ffmpeg ---------- */
 function runFfmpeg(args, totalSec, onPct) {
@@ -45,37 +40,202 @@ function runFfmpeg(args, totalSec, onPct) {
     p.stdout.on('data', (d) => {
       let t = null;
       for (const m of String(d).matchAll(/out_time_us=(\d+)/g)) t = Number(m[1]) / 1e6;
-      if (t != null && totalSec > 0) onPct(Math.min(1, t / totalSec));
+      if (t != null && totalSec > 0 && onPct) onPct(Math.min(1, t / totalSec));
     });
     p.stderr.on('data', (d) => { err = (err + d).slice(-1500); });
-    p.on('error', (e) => reject(e));
+    p.on('error', reject);
     p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || 'ffmpeg gagal (kode ' + code + ')'))));
   });
 }
+function probeDuration(file) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(ffmpegPath, ['-i', file], { windowsHide: true });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', reject);
+    p.on('close', () => {
+      const m = /Duration:\s*(\d+):(\d+):(\d+\.\d+)/.exec(err);
+      m ? resolve(+m[1] * 3600 + +m[2] * 60 + +m[3]) : reject(new Error('Durasi klip tidak terbaca.'));
+    });
+  });
+}
+// Loop mulus: ujung klip di-crossfade ke awal, sehingga frame terakhir menyambung ke frame pertama.
+async function makeLoop(inFile, outFile, xf) {
+  const L = await probeDuration(inFile);
+  const d = Math.max(0.2, Math.min(xf, L / 3));
+  const f = (n) => n.toFixed(3);
+  const fc =
+    '[0:v]fps=30,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p,split=3[h][m][t];' +
+    `[h]trim=0:${f(d)},setpts=PTS-STARTPTS[head];` +
+    `[m]trim=${f(d)}:${f(L - d)},setpts=PTS-STARTPTS[mid];` +
+    `[t]trim=${f(L - d)}:${f(L)},setpts=PTS-STARTPTS[tail];` +
+    `[tail][head]xfade=transition=fade:duration=${f(d)}:offset=0[bl];` +
+    '[bl][mid]concat=n=2:v=1:a=0[v]';
+  await runFfmpeg(['-y', '-i', inFile, '-filter_complex', fc, '-map', '[v]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-an', outFile], L, null);
+}
 
-/* ---------- IPC ---------- */
+/* ---------- API key (terenkripsi Windows DPAPI via safeStorage) ---------- */
+const keysFile = () => path.join(app.getPath('userData'), 'keys.json');
+function readKeys() { try { return JSON.parse(fs.readFileSync(keysFile(), 'utf8')); } catch { return {}; } }
+function getKey(p) {
+  const e = readKeys()[p]; if (!e) return null;
+  try { return safeStorage.decryptString(Buffer.from(e.data, 'base64')); } catch { return null; }
+}
+ipcMain.handle('keys:status', () => {
+  const k = readKeys(); const out = {};
+  for (const p of ['gemini', 'xai']) out[p] = k[p] ? k[p].hint : null;
+  return out;
+});
+ipcMain.handle('keys:set', (_e, { provider, key }) => {
+  if (!['gemini', 'xai'].includes(provider)) return { error: 'Layanan tidak dikenal.' };
+  if (!safeStorage.isEncryptionAvailable()) return { error: 'Penyimpanan terenkripsi tidak tersedia di sistem ini.' };
+  const k = readKeys(); const v = String(key).trim();
+  k[provider] = { hint: v.length > 8 ? v.slice(0, 4) + '…' + v.slice(-4) : '••••', data: safeStorage.encryptString(v).toString('base64') };
+  fs.mkdirSync(path.dirname(keysFile()), { recursive: true });
+  fs.writeFileSync(keysFile(), JSON.stringify(k));
+  return { ok: true };
+});
+ipcMain.handle('keys:delete', (_e, provider) => {
+  const k = readKeys(); delete k[provider]; fs.writeFileSync(keysFile(), JSON.stringify(k)); return { ok: true };
+});
+
+/* ---------- AI video ---------- */
+let aiAbort = null;
+async function readJson(r) {
+  const t = await r.text(); let j = null;
+  try { j = JSON.parse(t); } catch { /* bukan JSON */ }
+  if (!r.ok) {
+    const msg = j && (typeof j.error === 'string' ? j.error : j.error && j.error.message) || t;
+    throw new Error('HTTP ' + r.status + ': ' + String(msg).slice(0, 300));
+  }
+  return j;
+}
+function findVideo(o) {
+  if (!o || typeof o !== 'object') return null;
+  if (o.type === 'video' && (o.data || o.uri)) return o;
+  for (const v of Object.values(o)) { const r = findVideo(v); if (r) return r; }
+  return null;
+}
+function ticker(label) {
+  const t0 = Date.now();
+  const id = setInterval(() => send('ai:status', label + ' ' + Math.round((Date.now() - t0) / 1000) + ' dtk'), 1000);
+  return () => clearInterval(id);
+}
+
+async function genGemini(key, req, img, signal) {
+  const base = 'https://generativelanguage.googleapis.com/v1beta';
+  send('ai:status', 'Mengirim gambar ke Gemini…');
+  const body = {
+    model: req.model || 'gemini-omni-1.2-flash',
+    input: [
+      { type: 'image', data: img.toString('base64'), mime_type: 'image/png' },
+      { type: 'text', text: req.prompt }
+    ],
+    response_format: { type: 'video', delivery: 'uri', aspect_ratio: req.aspect, resolution: req.resolution, duration: req.duration + 's' }
+  };
+  const stop = ticker('Gemini sedang membuat video…');
+  let j;
+  try {
+    const r = await fetch(base + '/interactions', { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+    j = await readJson(r);
+  } finally { stop(); }
+  const v = findVideo(j);
+  if (!v) throw new Error('Gemini tidak mengembalikan video: ' + JSON.stringify(j).slice(0, 300));
+  if (v.data) return Buffer.from(v.data, 'base64');
+  const id = /files\/([^:/?]+)/.exec(v.uri || '');
+  if (id) {
+    for (let i = 0; i < 120; i++) {
+      send('ai:status', 'Menunggu file video siap…');
+      try {
+        const fr = await fetch(base + '/files/' + id[1], { headers: { 'x-goog-api-key': key }, signal });
+        const fj = await fr.json();
+        if (fj.state === 'ACTIVE') break;
+        if (fj.state === 'FAILED') throw new Error('Gemini gagal memproses video.');
+      } catch (e) { if (e.name === 'AbortError' || /gagal memproses/.test(e.message)) throw e; break; }
+      await sleep(5000);
+    }
+  }
+  send('ai:status', 'Mengunduh video…');
+  const dl = await fetch(v.uri, { headers: { 'x-goog-api-key': key }, signal });
+  if (!dl.ok) throw new Error('Unduh gagal: HTTP ' + dl.status);
+  return Buffer.from(await dl.arrayBuffer());
+}
+
+async function genGrok(key, req, img, signal) {
+  send('ai:status', 'Mengirim gambar ke Grok…');
+  const H = { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' };
+  const r = await fetch('https://api.x.ai/v1/videos/generations', {
+    method: 'POST', headers: H, signal,
+    body: JSON.stringify({
+      model: req.model || 'grok-imagine-video-1.5',
+      prompt: req.prompt,
+      image: { url: 'data:image/png;base64,' + img.toString('base64') },
+      duration: req.duration,
+      resolution: req.resolution
+    })
+  });
+  const { request_id } = await readJson(r);
+  if (!request_id) throw new Error('Grok tidak mengembalikan request_id.');
+  const t0 = Date.now();
+  for (;;) {
+    if (Date.now() - t0 > 15 * 60 * 1000) throw new Error('Waktu tunggu Grok habis (15 menit).');
+    await sleep(5000);
+    send('ai:status', 'Grok sedang membuat video… ' + Math.round((Date.now() - t0) / 1000) + ' dtk');
+    const pr = await fetch('https://api.x.ai/v1/videos/' + request_id, { headers: { Authorization: 'Bearer ' + key }, signal });
+    const d = await readJson(pr);
+    if (d.status === 'done') {
+      if (d.video && d.video.respect_moderation === false) throw new Error('Video diblokir oleh moderasi Grok.');
+      send('ai:status', 'Mengunduh video…');
+      const dl = await fetch(d.video.url, { signal });
+      if (!dl.ok) throw new Error('Unduh gagal: HTTP ' + dl.status);
+      return Buffer.from(await dl.arrayBuffer());
+    }
+    if (d.status === 'failed') throw new Error('Grok gagal: ' + ((d.error && (d.error.message || d.error.code)) || 'tidak diketahui'));
+  }
+}
+
+ipcMain.handle('ai:generate', async (_e, req) => {
+  aiAbort = new AbortController();
+  try {
+    const key = getKey(req.provider);
+    if (!key) throw new Error('API key belum disimpan untuk layanan ini.');
+    const img = Buffer.from(req.image);
+    const buf = req.provider === 'gemini' ? await genGemini(key, req, img, aiAbort.signal) : await genGrok(key, req, img, aiAbort.signal);
+    const dir = path.join(app.getPath('videos'), 'RegionAnimator');
+    fs.mkdirSync(dir, { recursive: true });
+    let file = path.join(dir, 'klip-' + Date.now() + '.mp4');
+    fs.writeFileSync(file, buf);
+    if (req.loop) {
+      send('ai:status', 'Membuat loop mulus…');
+      const out = file.replace(/\.mp4$/, '-loop.mp4');
+      await makeLoop(file, out, req.xfade || 1);
+      file = out;
+    }
+    return { ok: true, path: file, bytes: fs.readFileSync(file) };
+  } catch (e) {
+    return { error: e.name === 'AbortError' ? 'Dibatalkan.' : e.message };
+  } finally { aiAbort = null; }
+});
+ipcMain.handle('ai:cancel', () => { if (aiAbort) aiAbort.abort(); });
+
+/* ---------- file & ekspor ---------- */
 ipcMain.handle('file:save', async (_e, { name, bytes, ext }) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: name, filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
   if (r.canceled || !r.filePath) return { canceled: true };
   fs.writeFileSync(r.filePath, Buffer.from(bytes));
   return { ok: true, path: r.filePath };
 });
-
 ipcMain.handle('audio:pick', async () => {
-  const r = await dialog.showOpenDialog(win, {
-    properties: ['openFile'],
-    filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }]
-  });
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
   return r.canceled ? null : r.filePaths[0];
 });
-
 ipcMain.handle('export:run', async (_e, { webm, loopSec, fps, totalMin, audioPath }) => {
   const r = await dialog.showSaveDialog(win, { defaultPath: 'animasi.mp4', filters: [{ name: 'MP4', extensions: ['mp4'] }] });
   if (r.canceled || !r.filePath) return { canceled: true };
   const out = r.filePath;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'regionanim-'));
-  const inWebm = path.join(tmp, 'in.webm');
-  const step1 = path.join(tmp, 'loop.mp4');
+  const inWebm = path.join(tmp, 'in.webm'), step1 = path.join(tmp, 'loop.mp4');
+  const prog = (p) => send('export:progress', p);
   try {
     fs.writeFileSync(inWebm, Buffer.from(webm));
     const D = totalMin > 0 ? totalMin * 60 : 0;
@@ -85,7 +245,7 @@ ipcMain.handle('export:run', async (_e, { webm, loopSec, fps, totalMin, audioPat
       '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-r', String(fps),
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-an',
       '-movflags', '+faststart', needStep2 ? step1 : out
-    ], loopSec, (p) => send(needStep2 ? p * 0.5 : p));
+    ], loopSec, (p) => prog(needStep2 ? p * 0.5 : p));
     if (needStep2) {
       const total = D > 0 ? D : loopSec;
       const args = ['-y', '-stream_loop', '-1', '-i', step1];
@@ -94,18 +254,13 @@ ipcMain.handle('export:run', async (_e, { webm, loopSec, fps, totalMin, audioPat
       if (audioPath) args.push('-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k');
       else args.push('-c:v', 'copy');
       args.push('-movflags', '+faststart', out);
-      await runFfmpeg(args, total, (p) => send(0.5 + p * 0.5));
+      await runFfmpeg(args, total, (p) => prog(0.5 + p * 0.5));
     }
-    send(1);
+    prog(1);
     return { ok: true, path: out };
-  } catch (e) {
-    return { error: e.message };
-  } finally {
-    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* abaikan */ }
-  }
+  } catch (e) { return { error: e.message }; }
+  finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* abaikan */ } }
 });
 
 ipcMain.handle('file:reveal', (_e, p) => { shell.showItemInFolder(p); });
-ipcMain.handle('open:external', (_e, url) => {
-  if (/^https:\/\//i.test(url)) return shell.openExternal(url);
-});
+ipcMain.handle('app:uninstall', () => { if (process.platform === 'win32') return shell.openExternal('ms-settings:appsfeatures'); });

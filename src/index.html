@@ -19,7 +19,26 @@
   <textarea id="prompt">Animate only the falling snow in this image. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop, 5 seconds.</textarea>
   <button class="sec" id="bCopy">Salin prompt</button>
 
-  <h2>3 · Klip hasil AI</h2>
+  <h2>2b · Animasi otomatis via API</h2>
+  <label>Layanan</label>
+  <select id="aiProv"><option value="gemini">Google Gemini (Omni Flash)</option><option value="xai">xAI Grok Imagine</option></select>
+  <label>Model</label><select id="aiModel"></select>
+  <label>API key</label>
+  <input id="aiKey" type="password" placeholder="Tempel API key, lalu Simpan" autocomplete="off">
+  <button class="sec" id="bKey">Simpan key</button><button class="sec" id="bKeyDel">Hapus key</button>
+  <span id="keyHint" class="hint"></span>
+  <label>Contoh prompt</label>
+  <select id="pEx"><option value="">— pilih untuk mengisi prompt —</option><option value="snow">Salju turun</option><option value="rain">Hujan</option><option value="fire">Api unggun / perapian</option><option value="smoke">Asap / kabut</option><option value="cloud">Awan bergerak</option><option value="water">Riak air</option></select>
+  <div class="grid2">
+    <div><label>Durasi (dtk)</label><input id="aiDur" type="number" value="6" min="3" max="15"></div>
+    <div><label>Resolusi</label><select id="aiRes"></select></div>
+  </div>
+  <label class="chk"><input type="checkbox" id="aiLoop" checked> Jadikan loop mulus (crossfade)</label>
+  <label>Crossfade (dtk)</label><input id="aiX" type="number" value="1" min="0.3" max="3" step="0.1">
+  <button id="bAI" disabled>Animasikan crop dengan AI</button><button class="sec" id="bAIx" disabled>Batal</button>
+  <p class="hint">Setiap generate memakai kredit API milik Anda.</p>
+
+  <h2>Atau pakai klip sendiri</h2>
   <label class="btn" for="fVid">Upload klip animasi</label><input id="fVid" type="file" accept="video/*">
   <button class="sec" id="bClr" disabled>Lepas klip</button>
 
@@ -46,6 +65,7 @@
   <button id="bRec" disabled>Render MP4</button>
   <div class="bar"><div id="prog"></div></div>
   <div id="status"></div>
+  <p class="hint"><a href="#" id="lUninst">Hapus aplikasi (Uninstall)…</a></p>
 </aside>
 <main>
   <div class="stage"><canvas id="cv" width="960" height="540"></canvas></div>

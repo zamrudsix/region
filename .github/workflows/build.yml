@@ -21,9 +21,13 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: RegionAnimator-Windows
-          path: release/*.exe
+          path: |
+            release/*.msi
+            release/*.exe
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: release/*.exe
+          files: |
+            release/*.msi
+            release/*.exe

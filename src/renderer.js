@@ -24,7 +24,7 @@ $('fImg').onchange = (e) => {
   const i = new Image();
   i.onload = () => {
     img = i; cv.width = i.naturalWidth; cv.height = i.naturalHeight; rect = null;
-    $('bCrop').disabled = true; $('bRec').disabled = false;
+    $('bCrop').disabled = true; $('bAI').disabled = true; $('bRec').disabled = false;
     setStatus('Drag di gambar untuk memilih area.');
   };
   i.src = URL.createObjectURL(f);
@@ -44,7 +44,7 @@ cv.onpointermove = (e) => {
 cv.onpointerup = () => {
   drag = null;
   if (rect && (rect.w < 8 || rect.h < 8)) rect = null;
-  $('bCrop').disabled = !rect;
+  $('bCrop').disabled = !rect; $('bAI').disabled = !rect;
   if (rect) setStatus('Area: ' + rect.w + '×' + rect.h + ' px di (' + rect.x + ', ' + rect.y + ')');
 };
 $('bCrop').onclick = () => {
@@ -62,11 +62,14 @@ $('bCopy').onclick = async () => {
 };
 
 /* ---------- klip AI ---------- */
+function setVideo(url, msg) {
+  const v = document.createElement('video');
+  v.src = url; v.loop = true; v.muted = true; v.playsInline = true;
+  v.onloadeddata = () => { if (vid) vid.pause(); vid = v; v.play(); $('bClr').disabled = false; setStatus(msg); };
+}
 $('fVid').onchange = (e) => {
   const f = e.target.files[0]; if (!f) return;
-  const v = document.createElement('video');
-  v.src = URL.createObjectURL(f); v.loop = true; v.muted = true; v.playsInline = true;
-  v.onloadeddata = () => { vid = v; v.play(); $('bClr').disabled = false; setStatus('Klip terpasang di area crop.'); };
+  setVideo(URL.createObjectURL(f), 'Klip terpasang di area crop.');
 };
 $('bClr').onclick = () => { if (vid) vid.pause(); vid = null; $('bClr').disabled = true; };
 
@@ -179,3 +182,60 @@ $('bRec').onclick = async () => {
   else if (res.error) setStatus('Gagal: ' + res.error);
   else { setStatus('Selesai: ' + res.path); window.api.reveal(res.path); }
 };
+
+/* ---------- AI (Gemini / Grok) ---------- */
+const MODELS = {
+  gemini: [['gemini-omni-1.2-flash', 'Gemini Omni 1.2 Flash']],
+  xai: [['grok-imagine-video-1.5', 'Grok Imagine Video 1.5'], ['grok-imagine-video-1.5-lite', 'Grok Imagine 1.5 Lite (lebih murah)']]
+};
+const RES = { gemini: ['720p', '1080p'], xai: ['480p', '720p', '1080p'] };
+const EXAMPLES = {
+  snow: 'Animate only the falling snow in this image. Keep everything else perfectly still. Static camera, no zoom, no pan, no new objects, seamless loop.',
+  rain: 'Animate only the falling rain and subtle ripples. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
+  fire: 'Animate only the flames and the warm flickering light they cast. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
+  smoke: 'Animate only the slow drifting smoke or mist. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
+  cloud: 'Animate only the clouds drifting slowly across the sky. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
+  water: 'Animate only the gentle water ripples and reflections. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.'
+};
+function fillProvider() {
+  const p = $('aiProv').value;
+  $('aiModel').innerHTML = MODELS[p].map((m) => '<option value="' + m[0] + '">' + m[1] + '</option>').join('');
+  $('aiRes').innerHTML = RES[p].map((r) => '<option' + (r === '720p' ? ' selected' : '') + '>' + r + '</option>').join('');
+  refreshKeys();
+}
+async function refreshKeys() {
+  const k = await window.api.keysStatus();
+  const h = k[$('aiProv').value];
+  $('keyHint').textContent = h ? 'Key tersimpan: ' + h : 'Belum ada key tersimpan.';
+}
+$('aiProv').onchange = fillProvider;
+$('pEx').onchange = () => { const t = EXAMPLES[$('pEx').value]; if (t) $('prompt').value = t; };
+$('bKey').onclick = async () => {
+  const v = $('aiKey').value.trim(); if (!v) return;
+  const r = await window.api.keysSet({ provider: $('aiProv').value, key: v });
+  $('aiKey').value = '';
+  setStatus(r.error ? r.error : 'API key disimpan (terenkripsi).');
+  refreshKeys();
+};
+$('bKeyDel').onclick = async () => { await window.api.keysDelete($('aiProv').value); setStatus('API key dihapus.'); refreshKeys(); };
+window.api.onAiStatus((t) => setStatus(t));
+$('bAIx').onclick = () => window.api.aiCancel();
+$('bAI').onclick = async () => {
+  if (!rect) return;
+  const m = Math.min(1, 1920 / Math.max(rect.w, rect.h));
+  const c = document.createElement('canvas'); c.width = Math.round(rect.w * m); c.height = Math.round(rect.h * m);
+  c.getContext('2d').drawImage(img, rect.x, rect.y, rect.w, rect.h, 0, 0, c.width, c.height);
+  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+  const dur = Math.max(3, Math.min(15, Math.round(+$('aiDur').value || 6)));
+  $('bAI').disabled = true; $('bAIx').disabled = false; setStatus('Menyiapkan…');
+  const res = await window.api.aiGenerate({
+    provider: $('aiProv').value, model: $('aiModel').value, prompt: $('prompt').value.trim(),
+    image: await blob.arrayBuffer(), aspect: rect.w >= rect.h ? '16:9' : '9:16',
+    resolution: $('aiRes').value, duration: dur, loop: $('aiLoop').checked, xfade: +$('aiX').value || 1
+  });
+  $('bAI').disabled = !rect; $('bAIx').disabled = true;
+  if (res.error) { setStatus('Gagal: ' + res.error); return; }
+  setVideo(URL.createObjectURL(new Blob([res.bytes], { type: 'video/mp4' })), 'Klip AI terpasang. Disimpan di: ' + res.path);
+};
+$('lUninst').onclick = (e) => { e.preventDefault(); window.api.uninstall(); };
+fillProvider();
