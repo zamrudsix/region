@@ -3,10 +3,15 @@ const $ = (id) => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
 const layer = document.createElement('canvas'), lctx = layer.getContext('2d');
 const t0 = performance.now();
-let img = null, rect = null, vid = null, drag = null;
-let recording = false, recStart = 0, audioPath = null;
-let parts = [], pKey = '', mask = null, maskKey = '';
+const SUFFIX = ' Keep everything else perfectly still. Static camera, no zoom, no pan, no new objects, seamless loop.';
+const DEFAULT_PROMPT = 'The candle flame flickers gently and realistically, with soft natural movement and subtle changes in its glow.';
 
+let img = null, imgData = null, regions = [], active = null, nextId = 1;
+let tool = 'rect', op = 'replace';
+let drag = null, tmpPts = [], cur = null;
+let recording = false, recStart = 0, audioPath = null, aiBusy = false;
+
+const A = () => regions.find((r) => r.id === active) || null;
 const setStatus = (t) => { $('status').textContent = t; };
 const loopSec = () => Math.max(2, Math.min(60, +$('loopSec').value || 8));
 function rng(seed) {
@@ -18,131 +23,282 @@ function rng(seed) {
   };
 }
 
-/* ---------- gambar & crop ---------- */
+/* ---------- gambar ---------- */
 $('fImg').onchange = (e) => {
   const f = e.target.files[0]; if (!f) return;
   const i = new Image();
   i.onload = () => {
-    img = i; cv.width = i.naturalWidth; cv.height = i.naturalHeight; rect = null;
-    $('bCrop').disabled = true; $('bAI').disabled = true; $('bRec').disabled = false;
-    setStatus('Drag di gambar untuk memilih area.');
+    img = i; imgData = null; regions = []; active = null; nextId = 1;
+    cv.width = i.naturalWidth; cv.height = i.naturalHeight;
+    $('bRec').disabled = false; updateList(); syncUI();
+    setStatus('Pilih alat seleksi, lalu tandai objek yang mau digerakkan.');
   };
   i.src = URL.createObjectURL(f);
 };
+
+/* ---------- region ---------- */
+function newRegion() {
+  const sc = document.createElement('canvas'); sc.width = cv.width; sc.height = cv.height;
+  const r = {
+    id: nextId, name: 'Area ' + nextId, sel: sc, bbox: null, box: null, ver: 0,
+    prompt: DEFAULT_PROMPT, vid: null, mode: 'none', cnt: 180, spd: 3, fth: 4,
+    parts: [], pKey: '', mask: null, maskKey: '', tint: null
+  };
+  nextId++; regions.push(r); active = r.id; return r;
+}
+function computeBBox(r) {
+  const w = r.sel.width, h = r.sel.height;
+  const d = r.sel.getContext('2d').getImageData(0, 0, w, h).data;
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x++) {
+      if (d[row + x * 4 + 3] > 127) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+  }
+  r.bbox = x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+}
+function ensureRegion() {
+  let r = A();
+  if (!r) { if (op === 'subtract') return null; r = newRegion(); }
+  return r;
+}
+function applySel(r, paint) {
+  const c = r.sel.getContext('2d');
+  if (op === 'replace') c.clearRect(0, 0, r.sel.width, r.sel.height);
+  c.save(); c.fillStyle = '#fff';
+  c.globalCompositeOperation = op === 'subtract' ? 'destination-out' : 'source-over';
+  paint(c); c.restore();
+  r.ver++; r.tint = null; r.mask = null; r.maskKey = ''; r.parts = []; r.pKey = '';
+  computeBBox(r);
+  if (!r.bbox) {
+    regions = regions.filter((x) => x !== r); active = null;
+    updateList(); syncUI(); setStatus('Seleksi kosong, area dihapus.'); return;
+  }
+  const b = r.bbox, x = r.box;
+  if (x && !(b.x >= x.x && b.y >= x.y && b.x + b.w <= x.x + x.w && b.y + b.h <= x.y + x.h)) {
+    r.box = null; if (r.vid) { r.vid.pause(); r.vid = null; setStatus('Seleksi keluar dari area klip, klip dilepas. Jalankan AI lagi.'); }
+  }
+  updateList(); syncUI();
+}
+function commitPoly(pts) {
+  if (pts.length < 3) return;
+  const r = ensureRegion(); if (!r) return;
+  applySel(r, (c) => { c.beginPath(); pts.forEach((q, i) => (i ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y))); c.closePath(); c.fill(); });
+}
+function commitRect(a, b) {
+  const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y), w = Math.abs(a.x - b.x), h = Math.abs(a.y - b.y);
+  if (w < 4 || h < 4) return;
+  const r = ensureRegion(); if (!r) return;
+  applySel(r, (c) => c.fillRect(x, y, w, h));
+}
+function wand(px, py) {
+  const r = ensureRegion(); if (!r) return;
+  if (!imgData) {
+    const t = document.createElement('canvas'); t.width = img.naturalWidth; t.height = img.naturalHeight;
+    const c = t.getContext('2d'); c.drawImage(img, 0, 0); imgData = c.getImageData(0, 0, t.width, t.height);
+  }
+  const { data, width: w, height: h } = imgData;
+  const tol = +$('tol').value, t2 = tol * tol;
+  const s = py * w + px, r0 = data[s * 4], g0 = data[s * 4 + 1], b0 = data[s * 4 + 2];
+  const vis = new Uint8Array(w * h), out = new ImageData(w, h), od = out.data;
+  const stack = [s]; vis[s] = 1;
+  const test = (n) => {
+    if (vis[n]) return; vis[n] = 1;
+    const i = n * 4, dr = data[i] - r0, dg = data[i + 1] - g0, db = data[i + 2] - b0;
+    if (dr * dr + dg * dg + db * db <= t2) stack.push(n);
+  };
+  while (stack.length) {
+    const p = stack.pop(), x = p % w, y = (p / w) | 0, i = p * 4;
+    od[i] = od[i + 1] = od[i + 2] = od[i + 3] = 255;
+    if (x > 0) test(p - 1); if (x < w - 1) test(p + 1); if (y > 0) test(p - w); if (y < h - 1) test(p + w);
+  }
+  const t = document.createElement('canvas'); t.width = w; t.height = h; t.getContext('2d').putImageData(out, 0, 0);
+  applySel(r, (c) => c.drawImage(t, 0, 0));
+}
+
+/* ---------- alat & pointer ---------- */
+const HINTS = {
+  rect: 'Drag untuk membuat kotak.',
+  lasso: 'Tahan dan gambar mengelilingi objek, lepas untuk menutup.',
+  poly: 'Klik titik demi titik. Klik titik awal, double-click, atau Enter untuk menutup. Esc membatalkan.',
+  wand: 'Klik benda atau warna yang mau dipilih (api, langit, salju). Naikkan toleransi untuk area lebih luas.'
+};
+function mark(sel, el) { document.querySelectorAll(sel).forEach((b) => b.classList.toggle('on', b === el)); }
+document.querySelectorAll('[data-tool]').forEach((b) => {
+  b.onclick = () => { tool = b.dataset.tool; tmpPts = []; drag = null; mark('[data-tool]', b); $('toolHint').textContent = HINTS[tool]; };
+});
+document.querySelectorAll('[data-op]').forEach((b) => { b.onclick = () => { op = b.dataset.op; mark('[data-op]', b); }; });
+$('toolHint').textContent = HINTS.rect;
+
 function pos(e) {
   const r = cv.getBoundingClientRect();
-  return { x: (e.clientX - r.left) * cv.width / r.width, y: (e.clientY - r.top) * cv.height / r.height };
+  return {
+    x: Math.max(0, Math.min(cv.width - 1, (e.clientX - r.left) * cv.width / r.width)),
+    y: Math.max(0, Math.min(cv.height - 1, (e.clientY - r.top) * cv.height / r.height))
+  };
 }
-cv.onpointerdown = (e) => { if (!img) return; cv.setPointerCapture(e.pointerId); drag = pos(e); };
-cv.onpointermove = (e) => {
-  if (!drag) return;
+const closeR = () => 12 * cv.width / cv.getBoundingClientRect().width;
+function finishPoly() { const p = tmpPts; tmpPts = []; commitPoly(p); }
+cv.onpointerdown = (e) => {
+  if (!img) return;
   const p = pos(e);
-  const x = Math.max(0, Math.min(drag.x, p.x)), y = Math.max(0, Math.min(drag.y, p.y));
-  const x2 = Math.min(cv.width, Math.max(drag.x, p.x)), y2 = Math.min(cv.height, Math.max(drag.y, p.y));
-  rect = { x: Math.round(x), y: Math.round(y), w: Math.round(x2 - x), h: Math.round(y2 - y) };
+  if (tool === 'wand') { wand(Math.floor(p.x), Math.floor(p.y)); return; }
+  if (tool === 'poly') {
+    if (tmpPts.length >= 3 && Math.hypot(p.x - tmpPts[0].x, p.y - tmpPts[0].y) < closeR()) { finishPoly(); return; }
+    tmpPts.push(p); return;
+  }
+  cv.setPointerCapture(e.pointerId);
+  drag = true; tmpPts = tool === 'lasso' ? [p] : [p, p];
+};
+cv.onpointermove = (e) => {
+  const p = pos(e); cur = p;
+  if (!drag) return;
+  if (tool === 'lasso') tmpPts.push(p); else tmpPts[1] = p;
 };
 cv.onpointerup = () => {
+  if (!drag) return;
   drag = null;
-  if (rect && (rect.w < 8 || rect.h < 8)) rect = null;
-  $('bCrop').disabled = !rect; $('bAI').disabled = !rect;
-  if (rect) setStatus('Area: ' + rect.w + '×' + rect.h + ' px di (' + rect.x + ', ' + rect.y + ')');
+  if (tool === 'lasso') commitPoly(tmpPts); else commitRect(tmpPts[0], tmpPts[1]);
+  tmpPts = [];
 };
-$('bCrop').onclick = () => {
-  if (!rect) return;
-  const c = document.createElement('canvas'); c.width = rect.w; c.height = rect.h;
-  c.getContext('2d').drawImage(img, rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
-  c.toBlob(async (b) => {
-    const r = await window.api.saveFile({ name: 'crop.png', ext: 'png', bytes: await b.arrayBuffer() });
-    if (r.ok) setStatus('Crop disimpan: ' + r.path);
-  });
-};
-$('bCopy').onclick = async () => {
-  try { await navigator.clipboard.writeText($('prompt').value); setStatus('Prompt disalin.'); }
-  catch { $('prompt').select(); setStatus('Salin manual dengan Ctrl+C.'); }
-};
+cv.ondblclick = () => { if (tool === 'poly' && tmpPts.length >= 4) { tmpPts.pop(); finishPoly(); } };
+window.addEventListener('keydown', (e) => {
+  if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
+  if (e.key === 'Enter' && tool === 'poly' && tmpPts.length >= 3) finishPoly();
+  else if (e.key === 'Escape') { tmpPts = []; drag = null; }
+  else if (e.key === 'Delete') $('bDel').click();
+});
 
-/* ---------- klip AI ---------- */
-function setVideo(url, msg) {
+/* ---------- daftar area & kontrol ---------- */
+function updateList() {
+  $('regList').innerHTML = regions.map((r) =>
+    '<div class="reg' + (r.id === active ? ' on' : '') + '" data-id="' + r.id + '"><span>' + r.name + '</span><span class="tag">' +
+    (r.vid ? 'klip' : r.mode !== 'none' ? 'efek' : '') + '</span></div>').join('') ||
+    '<p class="hint">Belum ada area. Pilih objek di gambar.</p>';
+}
+$('regList').onclick = (e) => {
+  const d = e.target.closest('.reg'); if (!d) return;
+  active = +d.dataset.id; updateList(); syncUI();
+};
+$('bNew').onclick = () => { active = null; updateList(); syncUI(); setStatus('Pilih objek berikutnya di gambar.'); };
+$('bDel').onclick = () => {
+  const r = A(); if (!r) return;
+  if (r.vid) r.vid.pause();
+  regions = regions.filter((x) => x !== r); active = null; updateList(); syncUI();
+};
+function syncUI() {
+  const r = A();
+  $('prompt').value = r ? r.prompt : '';
+  $('mode').value = r ? r.mode : 'none';
+  $('cnt').value = r ? r.cnt : 180; $('spd').value = r ? r.spd : 3; $('fth').value = r ? r.fth : 4;
+  $('bAI').disabled = !r || aiBusy; $('bCrop').disabled = !r; $('bClr').disabled = !(r && r.vid);
+}
+$('prompt').oninput = () => { const r = A(); if (r) r.prompt = $('prompt').value; };
+$('mode').onchange = () => { const r = A(); if (r) { r.mode = $('mode').value; r.pKey = ''; updateList(); } };
+$('cnt').oninput = () => { const r = A(); if (r) { r.cnt = +$('cnt').value; r.pKey = ''; } };
+$('spd').oninput = () => { const r = A(); if (r) { r.spd = +$('spd').value; r.pKey = ''; } };
+$('fth').oninput = () => { const r = A(); if (r) { r.fth = +$('fth').value; r.maskKey = ''; } };
+
+/* ---------- klip ---------- */
+function setVideo(r, url, msg) {
   const v = document.createElement('video');
   v.src = url; v.loop = true; v.muted = true; v.playsInline = true;
-  v.onloadeddata = () => { if (vid) vid.pause(); vid = v; v.play(); $('bClr').disabled = false; setStatus(msg); };
+  v.onloadeddata = () => { if (r.vid) r.vid.pause(); r.vid = v; v.play(); updateList(); syncUI(); setStatus(msg); };
 }
 $('fVid').onchange = (e) => {
-  const f = e.target.files[0]; if (!f) return;
-  setVideo(URL.createObjectURL(f), 'Klip terpasang di area crop.');
+  const f = e.target.files[0], r = A();
+  if (!f) return;
+  if (!r) { setStatus('Pilih atau buat area dulu.'); return; }
+  setVideo(r, URL.createObjectURL(f), 'Klip terpasang di ' + r.name + '.');
 };
-$('bClr').onclick = () => { if (vid) vid.pause(); vid = null; $('bClr').disabled = true; };
+$('bClr').onclick = () => { const r = A(); if (r && r.vid) { r.vid.pause(); r.vid = null; r.box = null; updateList(); syncUI(); } };
 
-/* ---------- partikel (periodik: loop mulus) ---------- */
-function initParts() {
-  const mode = $('mode').value, n = +$('cnt').value, sp = +$('spd').value;
-  const key = [mode, n, sp, rect.w, rect.h].join();
-  if (key === pKey) return; pKey = key;
-  const r = rng(12345); parts = [];
-  for (let i = 0; i < n; i++) {
-    parts.push({ x: r() * rect.w, y: r() * rect.h, r: r() * 2.2 + 0.8, k: 1 + Math.floor(r() * sp), m: 1 + Math.floor(r() * 2), d: r() * 6.283 });
+/* ---------- render area ---------- */
+function drawParts(r, b, p) {
+  if (r.pKey !== r.mode + r.cnt + r.spd + b.w + 'x' + b.h) {
+    r.pKey = r.mode + r.cnt + r.spd + b.w + 'x' + b.h;
+    const g = rng(12345); r.parts = [];
+    for (let i = 0; i < r.cnt; i++) r.parts.push({ x: g() * b.w, y: g() * b.h, r: g() * 2.2 + 0.8, k: 1 + Math.floor(g() * r.spd), m: 1 + Math.floor(g() * 2), d: g() * 6.283 });
   }
-}
-function drawParts(mode, p) {
-  initParts();
   const S = Math.max(0.6, cv.width / 1280);
-  for (const q of parts) {
-    if (mode === 'snow') {
-      const H = rect.h + 8;
-      const y = ((q.y + p * q.k * H) % H) - 4;
-      const x = q.x + Math.sin(6.283 * q.m * p + q.d) * 10 * S;
+  for (const q of r.parts) {
+    if (r.mode === 'snow') {
+      const H = b.h + 8, y = ((q.y + p * q.k * H) % H) - 4, x = q.x + Math.sin(6.283 * q.m * p + q.d) * 10 * S;
       lctx.fillStyle = 'rgba(255,255,255,' + (0.5 + q.r / 6) + ')';
       lctx.beginPath(); lctx.arc(x, y, q.r * S, 0, 6.283); lctx.fill();
-    } else if (mode === 'rain') {
-      const H = rect.h + 20;
-      const y = ((q.y + p * (q.k + 2) * H) % H) - 10;
+    } else if (r.mode === 'rain') {
+      const H = b.h + 20, y = ((q.y + p * (q.k + 2) * H) % H) - 10;
       lctx.strokeStyle = 'rgba(200,220,255,0.45)'; lctx.lineWidth = q.r * 0.6 * S;
       lctx.beginPath(); lctx.moveTo(q.x, y); lctx.lineTo(q.x - 3 * S, y - q.r * 8 * S); lctx.stroke();
     } else {
-      const H = rect.h + 8;
-      const y = rect.h + 4 - ((q.y + p * H) % H);
-      const x = q.x + Math.sin(6.283 * q.m * p + q.d) * 6 * S;
+      const H = b.h + 8, y = b.h + 4 - ((q.y + p * H) % H), x = q.x + Math.sin(6.283 * q.m * p + q.d) * 6 * S;
       const a = 0.3 + 0.7 * Math.abs(Math.sin(Math.PI * q.m * 2 * p + q.d));
       lctx.fillStyle = 'rgba(255,220,150,' + a + ')';
       lctx.beginPath(); lctx.arc(x, y, q.r * S, 0, 6.283); lctx.fill();
     }
   }
 }
-function getMask() {
-  const f = +$('fth').value, key = rect.w + 'x' + rect.h + 'f' + f;
-  if (key === maskKey) return mask;
-  maskKey = key; mask = document.createElement('canvas'); mask.width = rect.w; mask.height = rect.h;
-  const m = mask.getContext('2d'); m.filter = 'blur(' + (f / 2) + 'px)'; m.fillStyle = '#fff';
-  m.fillRect(f, f, Math.max(1, rect.w - 2 * f), Math.max(1, rect.h - 2 * f));
-  return mask;
+function getMask(r, b) {
+  const key = r.ver + '|' + b.x + ',' + b.y + ',' + b.w + ',' + b.h + '|' + r.fth;
+  if (r.mask && r.maskKey === key) return r.mask;
+  const m = document.createElement('canvas'); m.width = b.w; m.height = b.h;
+  const c = m.getContext('2d'); c.filter = 'blur(' + r.fth + 'px)';
+  c.drawImage(r.sel, -b.x, -b.y);
+  r.mask = m; r.maskKey = key; return m;
 }
-function drawLayer(now) {
-  const mode = $('mode').value;
-  if (!rect || (!vid && mode === 'none')) return;
-  layer.width = rect.w; layer.height = rect.h;
-  if (vid && vid.readyState > 1) {
-    const s = Math.max(rect.w / vid.videoWidth, rect.h / vid.videoHeight);
-    const dw = vid.videoWidth * s, dh = vid.videoHeight * s;
-    lctx.drawImage(vid, (rect.w - dw) / 2, (rect.h - dh) / 2, dw, dh);
+function drawRegion(r, now) {
+  const hasVid = r.vid && r.vid.readyState > 1, fx = r.mode !== 'none';
+  if (!r.bbox || (!hasVid && !fx)) return;
+  const b = r.box || r.bbox;
+  layer.width = b.w; layer.height = b.h;
+  if (hasVid) {
+    const s = Math.max(b.w / r.vid.videoWidth, b.h / r.vid.videoHeight);
+    const dw = r.vid.videoWidth * s, dh = r.vid.videoHeight * s;
+    lctx.drawImage(r.vid, (b.w - dw) / 2, (b.h - dh) / 2, dw, dh);
   }
-  if (mode !== 'none') {
-    const T = loopSec();
-    const el = recording ? (now - recStart) / 1000 : (now - t0) / 1000;
-    drawParts(mode, (el / T) % 1);
+  if (fx) {
+    const T = loopSec(), el = recording ? (now - recStart) / 1000 : (now - t0) / 1000;
+    drawParts(r, b, (el / T) % 1);
   }
   lctx.globalCompositeOperation = 'destination-in';
-  lctx.drawImage(getMask(), 0, 0);
+  lctx.drawImage(getMask(r, b), 0, 0);
   lctx.globalCompositeOperation = 'source-over';
-  ctx.drawImage(layer, rect.x, rect.y);
+  ctx.drawImage(layer, b.x, b.y);
+}
+function getTint(r) {
+  if (r.tint) return r.tint;
+  const t = document.createElement('canvas'); t.width = r.sel.width; t.height = r.sel.height;
+  const c = t.getContext('2d'); c.drawImage(r.sel, 0, 0);
+  c.globalCompositeOperation = 'source-in'; c.fillStyle = '#f5a623'; c.fillRect(0, 0, t.width, t.height);
+  r.tint = t; return t;
+}
+function drawOverlay() {
+  const lw = Math.max(2, cv.width / 600);
+  ctx.save(); ctx.lineWidth = lw; ctx.setLineDash([8 * lw / 2, 6 * lw / 2]);
+  for (const r of regions) {
+    if (!r.bbox) continue;
+    const on = r.id === active;
+    if (!on && !$('box').checked) continue;
+    ctx.globalAlpha = on ? 0.38 : 0.16; ctx.drawImage(getTint(r), 0, 0);
+    ctx.globalAlpha = 1; ctx.strokeStyle = on ? '#f5a623' : '#9a9aa3';
+    ctx.strokeRect(r.bbox.x, r.bbox.y, r.bbox.w, r.bbox.h);
+    if (on && r.box) { ctx.strokeStyle = '#4aa3ff'; ctx.strokeRect(r.box.x, r.box.y, r.box.w, r.box.h); }
+  }
+  ctx.strokeStyle = '#ffffff';
+  if (tmpPts.length) {
+    ctx.beginPath();
+    if (tool === 'rect') { const a = tmpPts[0], b = tmpPts[1]; ctx.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y)); }
+    else { tmpPts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y))); if (tool === 'poly' && cur) ctx.lineTo(cur.x, cur.y); }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 function frame(now) {
   if (img) {
     ctx.drawImage(img, 0, 0);
-    drawLayer(now);
-    if (rect && !recording && $('box').checked) {
-      ctx.save(); ctx.setLineDash([8, 6]); ctx.lineWidth = Math.max(2, cv.width / 500);
-      ctx.strokeStyle = '#f5a623'; ctx.strokeRect(rect.x, rect.y, rect.w, rect.h); ctx.restore();
-    }
+    for (const r of regions) drawRegion(r, now);
+    if (!recording) drawOverlay();
   } else {
     ctx.fillStyle = '#111'; ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.fillStyle = '#888'; ctx.font = '20px system-ui'; ctx.textAlign = 'center';
@@ -152,13 +308,124 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
+/* ---------- AI (Gemini / Grok) ---------- */
+const MODELS = {
+  gemini: [['gemini-omni-1.2-flash', 'Gemini Omni 1.2 Flash']],
+  xai: [['grok-imagine-video-1.5', 'Grok Imagine Video 1.5'], ['grok-imagine-video-1.5-lite', 'Grok Imagine 1.5 Lite (lebih murah)']]
+};
+const RES = { gemini: ['720p', '1080p'], xai: ['480p', '720p', '1080p'] };
+const ASPECTS = {
+  gemini: [{ k: '16:9', v: 16 / 9 }, { k: '9:16', v: 9 / 16 }],
+  xai: [{ k: '16:9', v: 16 / 9 }, { k: '9:16', v: 9 / 16 }, { k: '1:1', v: 1 }, { k: '4:3', v: 4 / 3 }, { k: '3:4', v: 3 / 4 }]
+};
+const EXAMPLES = {
+  candle: 'The candle flame flickers gently and realistically, with soft natural movement and subtle changes in its glow.',
+  fire: 'The flames dance naturally and realistically, with embers and a softly changing warm glow.',
+  snow: 'Snow falls gently and continuously, drifting slowly in the wind.',
+  rain: 'Rain falls steadily with fine streaks and small ripples.',
+  smoke: 'Wisps of smoke rise and drift slowly and naturally.',
+  cloud: 'The clouds drift slowly across the sky.',
+  water: 'The water ripples gently with soft moving reflections.'
+};
+function fillProvider() {
+  const p = $('aiProv').value;
+  $('aiModel').innerHTML = MODELS[p].map((m) => '<option value="' + m[0] + '">' + m[1] + '</option>').join('');
+  $('aiRes').innerHTML = RES[p].map((x) => '<option' + (x === '720p' ? ' selected' : '') + '>' + x + '</option>').join('');
+  refreshKeys();
+}
+async function refreshKeys() {
+  const k = await window.api.keysStatus(), p = $('aiProv').value;
+  $('keyHint').textContent = k[p] ? 'API key tersimpan: ' + k[p] : 'Belum ada API key. Klik "Atur API key".';
+  $('hGemini').textContent = k.gemini ? 'Tersimpan: ' + k.gemini : 'Belum ada key.';
+  $('hXai').textContent = k.xai ? 'Tersimpan: ' + k.xai : 'Belum ada key.';
+}
+const dlg = $('dlg');
+const openSettings = () => { refreshKeys(); $('uMsg').textContent = ''; dlg.showModal(); };
+$('bSet').onclick = openSettings; $('bSet2').onclick = openSettings;
+$('dClose').onclick = () => dlg.close();
+for (const [prov, id] of [['gemini', 'Gemini'], ['xai', 'Xai']]) {
+  $('s' + id).onclick = async () => {
+    const v = $('k' + id).value.trim(); if (!v) return;
+    const r = await window.api.keysSet({ provider: prov, key: v });
+    $('k' + id).value = ''; await refreshKeys(); if (r.error) $('h' + id).textContent = r.error;
+  };
+  $('t' + id).onclick = async () => {
+    $('h' + id).textContent = 'Menguji koneksi…';
+    const r = await window.api.keysTest(prov);
+    $('h' + id).textContent = r.ok ? '✓ Key valid, koneksi berhasil.' : '✗ ' + r.error;
+  };
+  $('d' + id).onclick = async () => { await window.api.keysDelete(prov); refreshKeys(); };
+}
+$('bUninst').onclick = async () => {
+  const r = await window.api.uninstall();
+  if (r && r.error) $('uMsg').textContent = r.error;
+};
+$('aiProv').onchange = fillProvider;
+$('pEx').onchange = () => { const t = EXAMPLES[$('pEx').value], r = A(); if (t && r) { r.prompt = t; $('prompt').value = t; } };
+window.api.onAiStatus((t) => setStatus(t));
+$('bAIx').onclick = () => window.api.aiCancel();
+
+// Kotak kiriman: sekitar objek + konteks, dengan rasio yang didukung layanan.
+function buildSend(r, list, ctxF) {
+  const b = r.bbox, cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  let w = Math.max(64, b.w * ctxF), h = Math.max(64, b.h * ctxF);
+  const target = w / h;
+  let best = list[0];
+  for (const a of list) if (Math.abs(Math.log(a.v / target)) < Math.abs(Math.log(best.v / target))) best = a;
+  if (w / h < best.v) w = h * best.v; else h = w / best.v;
+  const iw = cv.width, ih = cv.height;
+  let x = cx - w / 2, y = cy - h / 2;
+  if (w <= iw) x = Math.max(0, Math.min(iw - w, x));
+  if (h <= ih) y = Math.max(0, Math.min(ih - h, y));
+  return { box: { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) }, aspect: best };
+}
+function renderSend(box) {
+  const long = Math.max(box.w, box.h);
+  const s = long < 720 ? 720 / long : long > 1920 ? 1920 / long : 1;
+  const c = document.createElement('canvas'); c.width = Math.round(box.w * s); c.height = Math.round(box.h * s);
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+  const a = document.createElement('canvas'); a.width = a.height = 1;
+  a.getContext('2d').drawImage(img, 0, 0, 1, 1);
+  const px = a.getContext('2d').getImageData(0, 0, 1, 1).data;
+  g.fillStyle = 'rgb(' + px[0] + ',' + px[1] + ',' + px[2] + ')'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, box.x, box.y, box.w, box.h, 0, 0, c.width, c.height);
+  return c;
+}
+$('bCrop').onclick = async () => {
+  const r = A(); if (!r) return;
+  const { box } = buildSend(r, ASPECTS[$('aiProv').value], +$('ctx').value);
+  const blob = await new Promise((res) => renderSend(box).toBlob(res, 'image/png'));
+  const out = await window.api.saveFile({ name: r.name.replace(/\s+/g, '-') + '.png', ext: 'png', bytes: await blob.arrayBuffer() });
+  if (out.ok) setStatus('Gambar disimpan: ' + out.path);
+};
+$('bAI').onclick = async () => {
+  const r = A(); if (!r) return;
+  const prov = $('aiProv').value;
+  const ks = await window.api.keysStatus();
+  if (!ks[prov]) { setStatus('Masukkan API key dulu.'); openSettings(); return; }
+  const { box, aspect } = buildSend(r, ASPECTS[prov], +$('ctx').value);
+  const blob = await new Promise((res) => renderSend(box).toBlob(res, 'image/png'));
+  const prompt = r.prompt.trim() + ($('aiAuto').checked ? SUFFIX : '');
+  const dur = Math.max(3, Math.min(15, Math.round(+$('aiDur').value || 6)));
+  aiBusy = true; $('bAI').disabled = true; $('bAIx').disabled = false; setStatus('Menyiapkan…');
+  const res = await window.api.aiGenerate({
+    provider: prov, model: $('aiModel').value, prompt, image: await blob.arrayBuffer(),
+    aspect: aspect.k, resolution: $('aiRes').value, duration: dur,
+    loop: $('aiLoop').checked, xfade: +$('aiX').value || 1
+  });
+  aiBusy = false; $('bAIx').disabled = true; syncUI();
+  if (res.error) { setStatus('Gagal: ' + res.error); return; }
+  if (!regions.includes(r)) return;
+  r.box = box;
+  setVideo(r, URL.createObjectURL(new Blob([res.bytes], { type: 'video/mp4' })), r.name + ': klip AI terpasang. Tersimpan di ' + res.path);
+};
+
 /* ---------- ekspor ---------- */
 $('bAudio').onclick = async () => {
   const p = await window.api.pickAudio();
   if (p) { audioPath = p; $('audioName').textContent = p.split(/[\\/]/).pop(); }
 };
 window.api.onProgress((p) => { $('prog').style.width = Math.round(p * 100) + '%'; });
-
 $('bRec').onclick = async () => {
   if (!img || recording) return;
   const T = loopSec(), fps = +$('fps').value, totalMin = +$('totalMin').value || 0;
@@ -169,7 +436,7 @@ $('bRec').onclick = async () => {
   const rec = new MediaRecorder(cv.captureStream(fps), { mimeType: mt, videoBitsPerSecond: 12000000 });
   const chunks = []; rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
   const stopped = new Promise((r) => { rec.onstop = r; });
-  if (vid) { vid.currentTime = 0; try { await vid.play(); } catch { /* abaikan */ } }
+  for (const r of regions) if (r.vid) { r.vid.currentTime = 0; try { await r.vid.play(); } catch { /* abaikan */ } }
   recording = true; recStart = performance.now(); rec.start(1000);
   const tick = setInterval(() => setStatus('Merekam… ' + Math.max(0, Math.ceil(T - (performance.now() - recStart) / 1000)) + ' dtk'), 250);
   await new Promise((r) => setTimeout(r, T * 1000 + 150));
@@ -182,60 +449,4 @@ $('bRec').onclick = async () => {
   else if (res.error) setStatus('Gagal: ' + res.error);
   else { setStatus('Selesai: ' + res.path); window.api.reveal(res.path); }
 };
-
-/* ---------- AI (Gemini / Grok) ---------- */
-const MODELS = {
-  gemini: [['gemini-omni-1.2-flash', 'Gemini Omni 1.2 Flash']],
-  xai: [['grok-imagine-video-1.5', 'Grok Imagine Video 1.5'], ['grok-imagine-video-1.5-lite', 'Grok Imagine 1.5 Lite (lebih murah)']]
-};
-const RES = { gemini: ['720p', '1080p'], xai: ['480p', '720p', '1080p'] };
-const EXAMPLES = {
-  snow: 'Animate only the falling snow in this image. Keep everything else perfectly still. Static camera, no zoom, no pan, no new objects, seamless loop.',
-  rain: 'Animate only the falling rain and subtle ripples. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
-  fire: 'Animate only the flames and the warm flickering light they cast. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
-  smoke: 'Animate only the slow drifting smoke or mist. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
-  cloud: 'Animate only the clouds drifting slowly across the sky. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.',
-  water: 'Animate only the gentle water ripples and reflections. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop.'
-};
-function fillProvider() {
-  const p = $('aiProv').value;
-  $('aiModel').innerHTML = MODELS[p].map((m) => '<option value="' + m[0] + '">' + m[1] + '</option>').join('');
-  $('aiRes').innerHTML = RES[p].map((r) => '<option' + (r === '720p' ? ' selected' : '') + '>' + r + '</option>').join('');
-  refreshKeys();
-}
-async function refreshKeys() {
-  const k = await window.api.keysStatus();
-  const h = k[$('aiProv').value];
-  $('keyHint').textContent = h ? 'Key tersimpan: ' + h : 'Belum ada key tersimpan.';
-}
-$('aiProv').onchange = fillProvider;
-$('pEx').onchange = () => { const t = EXAMPLES[$('pEx').value]; if (t) $('prompt').value = t; };
-$('bKey').onclick = async () => {
-  const v = $('aiKey').value.trim(); if (!v) return;
-  const r = await window.api.keysSet({ provider: $('aiProv').value, key: v });
-  $('aiKey').value = '';
-  setStatus(r.error ? r.error : 'API key disimpan (terenkripsi).');
-  refreshKeys();
-};
-$('bKeyDel').onclick = async () => { await window.api.keysDelete($('aiProv').value); setStatus('API key dihapus.'); refreshKeys(); };
-window.api.onAiStatus((t) => setStatus(t));
-$('bAIx').onclick = () => window.api.aiCancel();
-$('bAI').onclick = async () => {
-  if (!rect) return;
-  const m = Math.min(1, 1920 / Math.max(rect.w, rect.h));
-  const c = document.createElement('canvas'); c.width = Math.round(rect.w * m); c.height = Math.round(rect.h * m);
-  c.getContext('2d').drawImage(img, rect.x, rect.y, rect.w, rect.h, 0, 0, c.width, c.height);
-  const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
-  const dur = Math.max(3, Math.min(15, Math.round(+$('aiDur').value || 6)));
-  $('bAI').disabled = true; $('bAIx').disabled = false; setStatus('Menyiapkan…');
-  const res = await window.api.aiGenerate({
-    provider: $('aiProv').value, model: $('aiModel').value, prompt: $('prompt').value.trim(),
-    image: await blob.arrayBuffer(), aspect: rect.w >= rect.h ? '16:9' : '9:16',
-    resolution: $('aiRes').value, duration: dur, loop: $('aiLoop').checked, xfade: +$('aiX').value || 1
-  });
-  $('bAI').disabled = !rect; $('bAIx').disabled = true;
-  if (res.error) { setStatus('Gagal: ' + res.error); return; }
-  setVideo(URL.createObjectURL(new Blob([res.bytes], { type: 'video/mp4' })), 'Klip AI terpasang. Disimpan di: ' + res.path);
-};
-$('lUninst').onclick = (e) => { e.preventDefault(); window.api.uninstall(); };
-fillProvider();
+fillProvider(); updateList(); syncUI();

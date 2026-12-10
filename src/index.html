@@ -8,41 +8,55 @@
 </head>
 <body>
 <aside>
-  <h1>Region Animator</h1>
+  <div class="top"><h1>Region Animator</h1><button class="sec" id="bSet">⚙ API Key &amp; Pengaturan</button></div>
 
-  <h2>1 · Gambar &amp; crop</h2>
+  <h2>1 · Gambar</h2>
   <label class="btn" for="fImg">Pilih gambar</label><input id="fImg" type="file" accept="image/*">
-  <p class="hint">Drag di atas gambar untuk memilih area yang mau digerakkan.</p>
-  <button class="sec" id="bCrop" disabled>Simpan crop (PNG)</button>
 
-  <h2>2 · Prompt AI (Gemini / Grok / Veo)</h2>
-  <textarea id="prompt">Animate only the falling snow in this image. Keep everything else perfectly still. Static camera, no zoom, no pan, seamless loop, 5 seconds.</textarea>
-  <button class="sec" id="bCopy">Salin prompt</button>
+  <h2>2 · Pilih objek</h2>
+  <div class="seg">
+    <button class="tool on" data-tool="rect">Kotak</button>
+    <button class="tool" data-tool="lasso">Lasso</button>
+    <button class="tool" data-tool="poly">Poligon</button>
+    <button class="tool" data-tool="wand">Tongkat ajaib</button>
+  </div>
+  <div class="seg">
+    <button class="op on" data-op="replace">Ganti</button>
+    <button class="op" data-op="add">Tambah</button>
+    <button class="op" data-op="subtract">Kurangi</button>
+  </div>
+  <label>Toleransi tongkat ajaib</label><input id="tol" type="range" min="2" max="120" value="40">
+  <p class="hint" id="toolHint"></p>
+  <div id="regList"></div>
+  <button class="sec" id="bNew">+ Area baru</button><button class="sec" id="bDel">Hapus area</button>
+  <label class="chk"><input type="checkbox" id="box" checked> Tampilkan semua seleksi</label>
 
-  <h2>2b · Animasi otomatis via API</h2>
+  <h2>3 · Animasikan area terpilih</h2>
+  <label>Prompt gerakan</label>
+  <textarea id="prompt"></textarea>
+  <label>Contoh prompt</label>
+  <select id="pEx"><option value="">— pilih untuk mengisi prompt —</option><option value="candle">Lilin / api kecil</option><option value="fire">Api unggun / perapian</option><option value="snow">Salju turun</option><option value="rain">Hujan</option><option value="smoke">Asap / kabut</option><option value="cloud">Awan bergerak</option><option value="water">Riak air</option></select>
+  <label class="chk"><input type="checkbox" id="aiAuto" checked> Tambah otomatis: objek lain diam, kamera diam, loop</label>
+  <label>Konteks sekitar objek (yang dilihat AI)</label><input id="ctx" type="range" min="1" max="3" step="0.1" value="1.6">
+
   <label>Layanan</label>
   <select id="aiProv"><option value="gemini">Google Gemini (Omni Flash)</option><option value="xai">xAI Grok Imagine</option></select>
   <label>Model</label><select id="aiModel"></select>
-  <label>API key</label>
-  <input id="aiKey" type="password" placeholder="Tempel API key, lalu Simpan" autocomplete="off">
-  <button class="sec" id="bKey">Simpan key</button><button class="sec" id="bKeyDel">Hapus key</button>
-  <span id="keyHint" class="hint"></span>
-  <label>Contoh prompt</label>
-  <select id="pEx"><option value="">— pilih untuk mengisi prompt —</option><option value="snow">Salju turun</option><option value="rain">Hujan</option><option value="fire">Api unggun / perapian</option><option value="smoke">Asap / kabut</option><option value="cloud">Awan bergerak</option><option value="water">Riak air</option></select>
+  <p class="hint" id="keyHint"></p><button class="sec" id="bSet2">Atur API key</button>
   <div class="grid2">
     <div><label>Durasi (dtk)</label><input id="aiDur" type="number" value="6" min="3" max="15"></div>
     <div><label>Resolusi</label><select id="aiRes"></select></div>
   </div>
   <label class="chk"><input type="checkbox" id="aiLoop" checked> Jadikan loop mulus (crossfade)</label>
   <label>Crossfade (dtk)</label><input id="aiX" type="number" value="1" min="0.3" max="3" step="0.1">
-  <button id="bAI" disabled>Animasikan crop dengan AI</button><button class="sec" id="bAIx" disabled>Batal</button>
+  <button id="bAI" disabled>Animasikan dengan AI</button><button class="sec" id="bAIx" disabled>Batal</button>
+  <button class="sec" id="bCrop" disabled>Simpan gambar kiriman (PNG)</button>
   <p class="hint">Setiap generate memakai kredit API milik Anda.</p>
 
-  <h2>Atau pakai klip sendiri</h2>
-  <label class="btn" for="fVid">Upload klip animasi</label><input id="fVid" type="file" accept="video/*">
+  <h2>Atau tanpa AI</h2>
+  <label class="btn" for="fVid">Pakai klip sendiri</label><input id="fVid" type="file" accept="video/*">
   <button class="sec" id="bClr" disabled>Lepas klip</button>
-
-  <h2>Atau efek bawaan (tanpa AI)</h2>
+  <label>Efek bawaan</label>
   <select id="mode">
     <option value="none">Tidak ada</option>
     <option value="snow">Salju</option>
@@ -51,8 +65,7 @@
   </select>
   <label>Jumlah partikel</label><input id="cnt" type="range" min="20" max="600" value="180">
   <label>Kecepatan</label><input id="spd" type="range" min="1" max="8" value="3">
-  <label>Tepi halus (feather)</label><input id="fth" type="range" min="0" max="60" value="14">
-  <label class="chk"><input type="checkbox" id="box" checked> Tampilkan kotak crop</label>
+  <label>Tepi halus (feather)</label><input id="fth" type="range" min="0" max="40" value="4">
 
   <h2>4 · Ekspor MP4</h2>
   <div class="grid2">
@@ -65,12 +78,28 @@
   <button id="bRec" disabled>Render MP4</button>
   <div class="bar"><div id="prog"></div></div>
   <div id="status"></div>
-  <p class="hint"><a href="#" id="lUninst">Hapus aplikasi (Uninstall)…</a></p>
 </aside>
 <main>
   <div class="stage"><canvas id="cv" width="960" height="540"></canvas></div>
-  <p class="hint">Efek bawaan dibuat berulang sempurna per “panjang loop”, jadi hasil MP4 bisa diulang berjam-jam tanpa patah. Biarkan jendela tetap terlihat saat render.</p>
+  <p class="hint">Hasil AI hanya ditampilkan di dalam bentuk seleksi, jadi bagian lain yang ikut bergerak dari AI tidak akan terlihat. Biarkan jendela tetap terlihat saat render.</p>
 </main>
+<dialog id="dlg">
+  <h3>Pengaturan</h3>
+  <h4>API key</h4>
+  <p class="hint">Key disimpan terenkripsi di komputer ini dan tidak pernah ditampilkan lagi.</p>
+  <label>Google Gemini API key <span class="hint">(aistudio.google.com/apikey)</span></label>
+  <input id="kGemini" type="password" placeholder="AIza..." autocomplete="off">
+  <div class="krow"><button id="sGemini">Simpan</button><button class="sec" id="tGemini">Tes koneksi</button><button class="sec" id="dGemini">Hapus</button></div>
+  <span id="hGemini" class="hint"></span>
+  <label>xAI Grok API key <span class="hint">(console.x.ai)</span></label>
+  <input id="kXai" type="password" placeholder="xai-..." autocomplete="off">
+  <div class="krow"><button id="sXai">Simpan</button><button class="sec" id="tXai">Tes koneksi</button><button class="sec" id="dXai">Hapus</button></div>
+  <span id="hXai" class="hint"></span>
+  <h4>Aplikasi</h4>
+  <button class="danger" id="bUninst">Uninstall Region Animator…</button>
+  <span id="uMsg" class="hint"></span>
+  <div class="krow"><button class="sec" id="dClose">Tutup</button></div>
+</dialog>
 <script src="renderer.js"></script>
 </body>
 </html>

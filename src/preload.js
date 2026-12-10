@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   onProgress: (cb) => ipcRenderer.on('export:progress', (_e, p) => cb(p)),
   keysStatus: () => ipcRenderer.invoke('keys:status'),
   keysSet: (p) => ipcRenderer.invoke('keys:set', p),
+  keysTest: (provider) => ipcRenderer.invoke('keys:test', provider),
   keysDelete: (provider) => ipcRenderer.invoke('keys:delete', provider),
   aiGenerate: (p) => ipcRenderer.invoke('ai:generate', p),
   aiCancel: () => ipcRenderer.invoke('ai:cancel'),

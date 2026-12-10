@@ -2,7 +2,7 @@ const { app, BrowserWindow, Menu, ipcMain, dialog, shell, safeStorage } = requir
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 let ffmpegPath = require('ffmpeg-static');
 if (ffmpegPath) ffmpegPath = ffmpegPath.replace('app.asar', 'app.asar.unpacked');
@@ -97,6 +97,18 @@ ipcMain.handle('keys:set', (_e, { provider, key }) => {
 });
 ipcMain.handle('keys:delete', (_e, provider) => {
   const k = readKeys(); delete k[provider]; fs.writeFileSync(keysFile(), JSON.stringify(k)); return { ok: true };
+});
+
+ipcMain.handle('keys:test', async (_e, provider) => {
+  const key = getKey(provider);
+  if (!key) return { error: 'Key belum disimpan.' };
+  try {
+    const r = provider === 'gemini'
+      ? await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', { headers: { 'x-goog-api-key': key } })
+      : await fetch('https://api.x.ai/v1/models', { headers: { Authorization: 'Bearer ' + key } });
+    if (r.ok) return { ok: true };
+    return { error: 'HTTP ' + r.status + ([400, 401, 403].includes(r.status) ? ' (key tidak valid atau tidak punya akses)' : '') };
+  } catch (e) { return { error: e.message }; }
 });
 
 /* ---------- AI video ---------- */
@@ -263,4 +275,39 @@ ipcMain.handle('export:run', async (_e, { webm, loopSec, fps, totalMin, audioPat
 });
 
 ipcMain.handle('file:reveal', (_e, p) => { shell.showItemInFolder(p); });
-ipcMain.handle('app:uninstall', () => { if (process.platform === 'win32') return shell.openExternal('ms-settings:appsfeatures'); });
+/* ---------- uninstall ---------- */
+const regQuery = (args) => new Promise((res) => execFile('reg', args, { windowsHide: true }, (e, out) => res(e ? '' : String(out))));
+async function findUninstaller() {
+  const nsis = path.join(path.dirname(process.execPath), 'Uninstall Region Animator.exe');
+  if (fs.existsSync(nsis)) return { nsis };
+  const base = '\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall';
+  const roots = ['HKCU' + base, 'HKLM' + base, 'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'];
+  for (const root of roots) {
+    const out = await regQuery(['query', root, '/s', '/f', 'Region Animator', '/d']);
+    for (const line of out.split(/\r?\n/)) {
+      const k = line.trim(); if (!/^HKEY/i.test(k)) continue;
+      const g = /\{[0-9A-Fa-f-]{36}\}$/.exec(k);
+      if (g) return { msi: g[0] };
+      const o = await regQuery(['query', k, '/v', 'UninstallString']);
+      const m = /UninstallString\s+REG_\w+\s+(.+)/.exec(o);
+      if (m) return { cmd: m[1].trim() };
+    }
+  }
+  return null;
+}
+ipcMain.handle('app:uninstall', async () => {
+  if (process.platform !== 'win32') return { error: 'Uninstall hanya tersedia di Windows.' };
+  if (!app.isPackaged) return { error: 'Aplikasi sedang berjalan dari source (belum diinstal), jadi tidak ada yang di-uninstall.' };
+  const c = await dialog.showMessageBox(win, {
+    type: 'warning', buttons: ['Uninstall', 'Batal'], defaultId: 1, cancelId: 1, title: 'Uninstall Region Animator',
+    message: 'Hapus Region Animator dari komputer ini?', detail: 'Aplikasi akan ditutup, lalu uninstaller dijalankan.'
+  });
+  if (c.response !== 0) return { canceled: true };
+  const u = await findUninstaller();
+  if (!u) { shell.openExternal('ms-settings:appsfeatures'); return { ok: true }; }
+  if (u.nsis) await shell.openPath(u.nsis);
+  else if (u.msi) spawn('msiexec.exe', ['/x', u.msi], { detached: true, stdio: 'ignore' }).unref();
+  else spawn(u.cmd, [], { shell: true, detached: true, stdio: 'ignore' }).unref();
+  setTimeout(() => app.quit(), 800);
+  return { ok: true };
+});

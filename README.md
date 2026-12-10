@@ -1,14 +1,20 @@
-# Region Animator v1.1.0
+# Region Animator v1.3.0
 
 Aplikasi desktop (Electron) untuk menganimasikan **sebagian** gambar, lalu mengekspornya sebagai MP4 loop.
 
 ## Alur kerja
 
-1. **Pilih gambar**, lalu drag untuk crop area yang mau digerakkan (misalnya jendela bersalju).
-2. **Animasi otomatis via API**: pilih layanan (Google Gemini atau xAI Grok), simpan API key, tulis prompt, lalu klik **Animasikan crop dengan AI**.
-3. Klip hasil AI otomatis dibuat **loop mulus** (crossfade ujung ke awal) dan menempel di posisi crop dengan tepi halus.
-4. Tanpa AI: pakai efek bawaan **Salju / Hujan / Kilau** yang berulang sempurna.
-5. **Render MP4**. Isi "Durasi total" untuk mengulang loop sampai berjam-jam, dan tambahkan audio musik bila perlu.
+1. **Pilih gambar**.
+2. **Pilih objek** dengan salah satu alat:
+   - **Kotak**: drag persegi.
+   - **Lasso**: gambar bebas mengelilingi objek.
+   - **Poligon**: klik titik demi titik (klik titik awal, double-click, atau Enter untuk menutup).
+   - **Tongkat ajaib**: klik api, langit, atau salju, lalu area dengan warna serupa terpilih otomatis. Atur *toleransi* sesuai kebutuhan.
+   - Mode **Ganti / Tambah / Kurangi** untuk merapikan seleksi. Tombol **+ Area baru** untuk objek berikutnya. Tiap area punya prompt dan animasi sendiri.
+3. **Tulis prompt gerakan** (misalnya "api lilin bergoyang natural dan realistis") lalu klik **Animasikan dengan AI**. Aplikasi mengirim gambar objek **beserta konteks sekitarnya** (atur lewat slider *Konteks*) ke Gemini atau Grok.
+4. Klip hasil AI dibuat **loop mulus** dan hanya ditampilkan **di dalam bentuk seleksi**. Gerakan lain yang dibuat AI di luar objek tidak ikut terlihat.
+5. Tanpa AI: pakai efek bawaan **Salju / Hujan / Kilau** (juga terbatas pada bentuk seleksi) atau klip buatan sendiri.
+6. **Render MP4**. Isi "Durasi total" untuk mengulang loop sampai berjam-jam, dan tambahkan audio bila perlu.
 
 ## Layanan AI yang didukung
 
@@ -38,15 +44,19 @@ npm run dist
 
 Hasil di folder `release/`:
 
-- `RegionAnimator-1.1.0-x64.msi` — installer **MSI**
-- `RegionAnimator-Setup-1.1.0-x64.exe` — installer NSIS (alternatif)
+- `RegionAnimator-1.3.0-x64.msi` — installer **MSI**
+- `RegionAnimator-Setup-1.3.0-x64.exe` — installer NSIS (alternatif)
+
+### API key
+
+Klik tombol **⚙ API Key & Pengaturan** di kiri atas aplikasi, tempel key Gemini (aistudio.google.com/apikey) dan/atau Grok (console.x.ai), lalu **Simpan** dan **Tes koneksi**. Key disimpan terenkripsi (Windows DPAPI).
 
 ### Uninstall
 
-- Windows: **Settings → Apps → Installed apps → Region Animator → Uninstall**.
-- Atau klik tautan **Hapus aplikasi (Uninstall)…** di bagian bawah panel aplikasi.
-- Atau lewat terminal: `msiexec /x RegionAnimator-1.1.0-x64.msi`.
-- Installer NSIS juga membuat `Uninstall Region Animator.exe` di folder instalasi dan menghapus data aplikasi (termasuk API key) saat uninstall. Pada MSI, data di `%APPDATA%\region-animator` tetap tersisa dan bisa dihapus manual.
+- Dari dalam aplikasi: **⚙ API Key & Pengaturan → Uninstall Region Animator…** (aplikasi menutup diri lalu menjalankan uninstaller bawaan).
+- Dari Windows: **Settings → Apps → Installed apps → Region Animator → Uninstall**.
+- Lewat terminal untuk MSI: `msiexec /x RegionAnimator-1.3.0-x64.msi`.
+- Installer NSIS membuat `Uninstall Region Animator.exe` di folder instalasi dan ikut menghapus data aplikasi (termasuk API key). Pada MSI, data di `%APPDATA%\region-animator` tetap tersisa dan bisa dihapus manual.
 
 ## Build otomatis di GitHub
 
@@ -55,8 +65,8 @@ Hasil di folder `release/`:
 3. Atau buat rilis dengan tag:
 
 ```bash
-git tag v1.1.0
-git push origin v1.1.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 File `.msi` dan `.exe` otomatis terlampir di halaman **Releases**.
