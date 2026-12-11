@@ -1,14 +1,17 @@
 {
   "name": "region-animator",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Region Animator - pilih objek di gambar, animasikan dengan Gemini/Grok atau efek bawaan, ekspor MP4 loop",
   "main": "src/main.js",
   "author": "Region Animator",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win --x64 --publish never",
-    "dist:dir": "electron-builder --dir --publish never"
+    "dist": "electron-builder --win nsis msi-wrapped --x64 --publish never",
+    "dist:dir": "electron-builder --dir --publish never",
+    "dist:exe": "electron-builder --win nsis --x64 --publish never",
+    "dist:msi": "electron-builder --win msi-wrapped --x64 --publish never",
+    "dist:msi-native": "electron-builder --win msi --x64 --publish never"
   },
   "build": {
     "appId": "com.regionanimator.app",
@@ -43,11 +46,21 @@
       "allowElevation": true
     },
     "msiWrapped": {
-      "upgradeCode": "CB0F9B59-73EC-4433-8836-A72914A48F2C",
+      "upgradeCode": "{CB0F9B59-73EC-4433-8836-A72914A48F2C}",
       "impersonate": false,
       "warningsAsErrors": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
+      "artifactName": "RegionAnimator-${version}-x64.msi"
+    },
+    "msi": {
+      "oneClick": false,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "warningsAsErrors": false,
+      "upgradeCode": "CB0F9B59-73EC-4433-8836-A72914A48F2C",
       "artifactName": "RegionAnimator-${version}-x64.msi"
     }
   },

@@ -15,15 +15,43 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - run: npm install
-      - run: npm run dist
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      # 1) Installer .exe (wizard + pilih folder). Harus sukses.
+      - name: Build EXE installer
+        run: npm run dist:exe
+
+      # 2) MSI pembungkus wizard yang sama. Jika gagal, build tetap lanjut.
+      - name: Build MSI (wrapped)
+        id: msiw
+        continue-on-error: true
+        run: npm run dist:msi
+        env:
+          DEBUG: electron-builder
+
+      # 3) Cadangan: MSI native (tanpa pilihan folder) bila msi-wrapped gagal.
+      - name: Build MSI (native fallback)
+        if: steps.msiw.outcome == 'failure'
+        continue-on-error: true
+        run: npm run dist:msi-native
+
+      - name: Ringkasan
+        shell: bash
+        run: |
+          echo "msi-wrapped: ${{ steps.msiw.outcome }}" >> $GITHUB_STEP_SUMMARY
+          ls release/*.exe release/*.msi >> $GITHUB_STEP_SUMMARY 2>&1 || true
+
       - uses: actions/upload-artifact@v4
         with:
           name: RegionAnimator-Windows
           path: |
             release/*.msi
             release/*.exe
+          if-no-files-found: warn
+
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
