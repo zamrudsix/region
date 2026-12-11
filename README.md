@@ -1,4 +1,4 @@
-# Region Animator v1.9.1
+# Region Animator v1.9.2
 
 Aplikasi desktop (Electron) untuk menganimasikan **sebagian** gambar, lalu mengekspornya sebagai MP4 loop.
 
@@ -27,7 +27,7 @@ Tab **Gemini web** dan **Grok web** di atas kanvas menampilkan situs aslinya di 
 4. Banner menawarkan **Lanjut: Area berikutnya** untuk area lain yang sudah punya prompt (mata, lalu telinga, dst).
 5. Cadangan: tombol **Ambil video terbaru dari Downloads** bila video diunduh di luar aplikasi.
 
-Catatan: pengisian otomatis meniru paste dan Enter, sehingga bisa perlu penyesuaian bila Google/xAI mengubah tampilan situs. Bila kolom prompt tak terdeteksi, klik kolom prompt di web lalu jalankan lagi. Login Google di jendela tertanam bisa ditolak Google; bila terjadi, pakai Grok atau cara manual "Simpan gambar kiriman + salin prompt".
+Catatan: pengisian otomatis meniru paste dan Enter, sehingga bisa perlu penyesuaian bila Google/xAI mengubah tampilan situs. Bila kolom prompt tak terdeteksi, klik kolom prompt di web lalu jalankan lagi. Passkey/security key dimatikan di panel web (supaya tidak muncul jendela Windows Security), jadi login Google memakai email + password; akun yang hanya bisa masuk dengan security key tidak cocok untuk panel ini. Login Google di jendela tertanam juga bisa ditolak Google; bila terjadi, pakai Grok atau cara manual "Simpan gambar kiriman + salin prompt".
 
 ## Layanan AI yang didukung
 
@@ -65,8 +65,8 @@ npm run dist
 
 Hasil di folder `release/`:
 
-- `RegionAnimator-Setup-1.9.1-x64.exe` — installer dengan wizard: pilih **untuk semua pengguna / hanya saya**, lalu **pilih folder instalasi** (tombol Browse).
-- `RegionAnimator-1.9.1-x64.msi` — pembungkus MSI yang menjalankan wizard yang sama (cocok untuk deployment Group Policy/Intune). Untuk instalasi senyap ke folder tertentu, set `msiWrapped.wrappedInstallerArgs` di `package.json`, misalnya `"/S /D=C:\\Apps\\RegionAnimator"`.
+- `RegionAnimator-Setup-1.9.2-x64.exe` — installer dengan wizard: pilih **untuk semua pengguna / hanya saya**, lalu **pilih folder instalasi** (tombol Browse).
+- `RegionAnimator-1.9.2-x64.msi` — pembungkus MSI yang menjalankan wizard yang sama (cocok untuk deployment Group Policy/Intune). Untuk instalasi senyap ke folder tertentu, set `msiWrapped.wrappedInstallerArgs` di `package.json`, misalnya `"/S /D=C:\\Apps\\RegionAnimator"`.
 
 > MSI native bawaan electron-builder tidak punya halaman pilih folder, karena itu target `msi` diganti `msi-wrapped`.
 
@@ -78,7 +78,7 @@ Klik tombol **⚙ API Key & Pengaturan** di kiri atas aplikasi, tempel key Gemin
 
 - Dari dalam aplikasi: **⚙ API Key & Pengaturan → Uninstall Region Animator…** (aplikasi menutup diri lalu menjalankan uninstaller bawaan).
 - Dari Windows: **Settings → Apps → Installed apps → Region Animator → Uninstall**.
-- Lewat terminal untuk MSI: `msiexec /x RegionAnimator-1.9.1-x64.msi /norestart REBOOT=ReallySuppress` (tanpa restart).
+- Lewat terminal untuk MSI: `msiexec /x RegionAnimator-1.9.2-x64.msi /norestart REBOOT=ReallySuppress` (tanpa restart).
 - Uninstall dari dalam aplikasi menutup aplikasi dulu, lalu menjalankan uninstaller dengan opsi tanpa restart.
 - Installer NSIS membuat `Uninstall Region Animator.exe` di folder instalasi dan ikut menghapus data aplikasi (termasuk API key). Pada MSI, data di `%APPDATA%\region-animator` tetap tersisa dan bisa dihapus manual.
 
@@ -89,8 +89,8 @@ Klik tombol **⚙ API Key & Pengaturan** di kiri atas aplikasi, tempel key Gemin
 3. Atau buat rilis dengan tag:
 
 ```bash
-git tag v1.9.1
-git push origin v1.9.1
+git tag v1.9.2
+git push origin v1.9.2
 ```
 
 File `.msi` dan `.exe` otomatis terlampir di halaman **Releases**.

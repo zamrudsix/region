@@ -1,6 +1,6 @@
 {
   "name": "region-animator",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "Region Animator - pilih objek di gambar, animasikan dengan Gemini/Grok atau efek bawaan, ekspor MP4 loop",
   "main": "src/main.js",
   "author": "Region Animator",

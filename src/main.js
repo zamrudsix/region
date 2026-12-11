@@ -322,6 +322,7 @@ function ensureWeb() {
   const ses = session.fromPartition(WEB_PART);
   // Google menolak login jika User-Agent memuat "Electron", jadi dibuat seperti Chrome biasa.
   ses.setUserAgent(ses.getUserAgent().replace(/\sElectron\/\S+/, '').replace(/\sregion-animator\/\S+/i, ''));
+  ses.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'web-preload.js') });
   ses.setPermissionRequestHandler((_wc, perm, cb) => cb(['clipboard-sanitized-write', 'fullscreen'].includes(perm)));
   webView = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } });
   webView.setVisible(false);
