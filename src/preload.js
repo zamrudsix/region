@@ -2,6 +2,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   saveFile: (p) => ipcRenderer.invoke('file:save', p),
   pickAudio: () => ipcRenderer.invoke('audio:pick'),
+  pickOutput: () => ipcRenderer.invoke('export:pick'),
+  recBegin: () => ipcRenderer.invoke('rec:begin'),
+  recChunk: (id, buf) => ipcRenderer.invoke('rec:chunk', id, buf),
   exportVideo: (p) => ipcRenderer.invoke('export:run', p),
   reveal: (p) => ipcRenderer.invoke('file:reveal', p),
   onProgress: (cb) => ipcRenderer.on('export:progress', (_e, p) => cb(p)),
@@ -12,5 +15,13 @@ contextBridge.exposeInMainWorld('api', {
   aiGenerate: (p) => ipcRenderer.invoke('ai:generate', p),
   aiCancel: () => ipcRenderer.invoke('ai:cancel'),
   onAiStatus: (cb) => ipcRenderer.on('ai:status', (_e, t) => cb(t)),
+  webShow: (p) => ipcRenderer.invoke('web:show', p),
+  webBounds: (b) => ipcRenderer.invoke('web:bounds', b),
+  webHide: () => ipcRenderer.invoke('web:hide'),
+  webReload: () => ipcRenderer.invoke('web:reload'),
+  webSend: (p) => ipcRenderer.invoke('web:send', p),
+  webLatest: () => ipcRenderer.invoke('web:latest'),
+  onWebClip: (cb) => ipcRenderer.on('web:clip', (_e, p) => cb(p)),
+  onWebStatus: (cb) => ipcRenderer.on('web:status', (_e, p) => cb(p)),
   uninstall: () => ipcRenderer.invoke('app:uninstall')
 });

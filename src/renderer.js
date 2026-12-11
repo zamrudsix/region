@@ -7,8 +7,9 @@ const SUFFIX = ' Keep everything else perfectly still. Static camera, no zoom, n
 const DEFAULT_PROMPT = 'The candle flame flickers gently and realistically, with soft natural movement and subtle changes in its glow.';
 
 let img = null, imgData = null, regions = [], active = null, nextId = 1;
-let tool = 'rect', op = 'replace';
+let tool = 'rect', op = 'new';
 let drag = null, tmpPts = [], cur = null;
+let dragOp = 'new', dragTool = 'rect', downAt = null, polyOp = 'new';
 let recording = false, recStart = 0, audioPath = null, aiBusy = false, aiRegionId = null, lastMsg = '', aiNote = '';
 
 const A = () => regions.find((r) => r.id === active) || null;
@@ -21,7 +22,30 @@ function setStatus(t, kind, actions, detail) {
   bn.appendChild(m);
   (actions || []).forEach((x) => { const btn = document.createElement('button'); btn.textContent = x.label; btn.onclick = x.fn; bn.appendChild(btn); });
 }
-const loopSec = () => Math.max(2, Math.min(60, +$('loopSec').value || 8));
+const loopSec = () => Math.max(2, Math.min(600, (+$('loopSec').value || 8) * (+$('loopUnit').value || 1)));
+const cycles = () => Math.max(1, Math.round(loopSec() / 8));
+const MODES = [
+  ['Tanpa efek', [['none', 'Tidak ada (hanya seleksi)']]],
+  ['Api & cahaya', [['flame', 'Api / lilin bergoyang'], ['glowflick', 'Cahaya hangat berkedip (lilin/api)'], ['embers', 'Bara api naik'], ['glow', 'Neon menyala (glow)'], ['hue', 'Warna neon berganti'], ['stars', 'Bintang berkelip'], ['fireflies', 'Kunang-kunang'], ['shine', 'Kilau menyapu (cocok untuk teks)'], ['pulse', 'Denyut cahaya (cocok untuk teks)'], ['spark', 'Kilau debu cahaya']]],
+  ['Alam', [['sway', 'Pohon / rumput / daun bergoyang'], ['leaves', 'Daun berjatuhan'], ['drift', 'Awan / langit bergeser'], ['water', 'Air beriak'], ['smoke', 'Asap / kabut naik'], ['snow', 'Salju'], ['rain', 'Hujan']]],
+  ['Benda & makhluk', [['flag', 'Bendera / kain berkibar'], ['swing', 'Ayunan (lampu gantung, liontin)'], ['breathe', 'Napas / denyut lembut'], ['blink', 'Kedip mata (wajah)']]]
+];
+const MODE_NAME = Object.fromEntries(MODES.flatMap((g) => g[1]));
+const FX = ['shine', 'pulse', 'blink', 'flame', 'sway', 'flag', 'water', 'swing', 'breathe', 'drift', 'glowflick', 'glow', 'hue'];
+const isFx = (m) => FX.includes(m);
+function guessFx(t) {
+  t = t.toLowerCase();
+  if (/blink|kedip|mata|eye/.test(t)) return 'blink';
+  if (/candle|lilin|flame|fire|api\b|obor|torch/.test(t)) return 'flame';
+  if (/tree|pohon|leaf|leaves|daun|grass|rumput|bush/.test(t)) return 'sway';
+  if (/flag|bendera|kain|cloth|banner/.test(t)) return 'flag';
+  if (/water|air\b|ripple|riak|sea|laut|lake|danau/.test(t)) return 'water';
+  if (/smoke|asap|kabut|mist|fog/.test(t)) return 'smoke';
+  if (/snow|salju/.test(t)) return 'snow';
+  if (/rain|hujan/.test(t)) return 'rain';
+  if (/star|bintang/.test(t)) return 'stars';
+  return 'shine';
+}
 function rng(seed) {
   return function () {
     seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
@@ -49,8 +73,8 @@ function newRegion() {
   const sc = document.createElement('canvas'); sc.width = cv.width; sc.height = cv.height;
   const r = {
     id: nextId, name: 'Area ' + nextId, sel: sc, bbox: null, box: null, ver: 0,
-    prompt: DEFAULT_PROMPT, vid: null, mode: 'none', cnt: 180, spd: 3, fth: 4,
-    parts: [], pKey: '', mask: null, maskKey: '', tint: null, outline: null
+    prompt: '', vid: null, mode: $('defMode').value, cnt: 180, spd: 3, fth: 4,
+    parts: [], pKey: '', mask: null, maskKey: '', tint: null, outline: null, depth: 90, str: 50, lid: null, lidKey: ''
   };
   nextId++; regions.push(r); active = r.id; return r;
 }
@@ -67,12 +91,14 @@ function computeBBox(r) {
   r.bbox = x1 < 0 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
 }
 function ensureRegion() {
+  if (op === 'new') return newRegion();
   let r = A();
   if (!r) { if (op === 'subtract') return null; r = newRegion(); }
   return r;
 }
 function applySel(r, paint) {
   const c = r.sel.getContext('2d');
+  $('hideSel').checked = false;
   if (op === 'replace') c.clearRect(0, 0, r.sel.width, r.sel.height);
   c.save(); c.fillStyle = '#fff';
   c.globalCompositeOperation = op === 'subtract' ? 'destination-out' : 'source-over';
@@ -88,6 +114,7 @@ function applySel(r, paint) {
     r.box = null; if (r.vid) { r.vid.pause(); r.vid = null; setStatus('Seleksi keluar dari area klip, klip dilepas. Jalankan AI lagi.'); }
   }
   updateList(); syncUI();
+  if (op === 'new') setStatus(r.name + ' dibuat' + (r.mode !== 'none' ? ' dengan efek langsung: ' + MODE_NAME[r.mode] : '') + '. Area sebelumnya tetap. Tulis prompt lalu klik "Animasikan dengan AI", atau ganti efeknya.');
 }
 function commitPoly(pts) {
   if (pts.length < 3) return;
@@ -100,12 +127,16 @@ function commitRect(a, b) {
   const r = ensureRegion(); if (!r) return;
   applySel(r, (c) => c.fillRect(x, y, w, h));
 }
-function wand(px, py) {
-  const r = ensureRegion(); if (!r) return;
+function ensureImgData() {
   if (!imgData) {
     const t = document.createElement('canvas'); t.width = img.naturalWidth; t.height = img.naturalHeight;
     const c = t.getContext('2d'); c.drawImage(img, 0, 0); imgData = c.getImageData(0, 0, t.width, t.height);
   }
+  return imgData;
+}
+function wand(px, py) {
+  const r = ensureRegion(); if (!r) return;
+  ensureImgData();
   const { data, width: w, height: h } = imgData;
   const tol = +$('tol').value, t2 = tol * tol;
   const s = py * w + px, r0 = data[s * 4], g0 = data[s * 4 + 1], b0 = data[s * 4 + 2];
@@ -147,13 +178,26 @@ function pos(e) {
   };
 }
 const closeR = () => 12 * cv.width / cv.getBoundingClientRect().width;
-function finishPoly() { const p = tmpPts; tmpPts = []; commitPoly(p); }
+function withOp(o, fn) { const saved = op; op = o; try { fn(); } finally { op = saved; } }
+const modOp = (e) => (e.shiftKey ? 'add' : e.altKey ? 'subtract' : op);
+function finishPoly() { const p = tmpPts; tmpPts = []; withOp(polyOp, () => commitPoly(p)); }
+function pickRegionAt(p) {
+  for (let i = regions.length - 1; i >= 0; i--) {
+    const r = regions[i];
+    if (r.sel.getContext('2d').getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data[3] > 127) {
+      active = r.id; updateList(); syncUI(); setStatus('Area dipilih: ' + r.name + '. Pengaturannya tampil di panel kiri.'); return;
+    }
+  }
+}
 cv.onpointerdown = (e) => {
-  if (!img) return;
-  const p = pos(e);
-  if (tool === 'wand') { wand(Math.floor(p.x), Math.floor(p.y)); return; }
+  if (!img || e.button !== 0) return;
+  const p = pos(e); dragOp = modOp(e); downAt = p; cur = p;
+  if (e.ctrlKey || e.metaKey) { dragTool = 'ctrl'; cv.setPointerCapture(e.pointerId); drag = true; tmpPts = [p]; return; }
+  dragTool = tool;
+  if (tool === 'wand') { withOp(dragOp, () => wand(Math.floor(p.x), Math.floor(p.y))); return; }
   if (tool === 'poly') {
     if (tmpPts.length >= 3 && Math.hypot(p.x - tmpPts[0].x, p.y - tmpPts[0].y) < closeR()) { finishPoly(); return; }
+    if (!tmpPts.length) polyOp = dragOp;
     tmpPts.push(p); return;
   }
   cv.setPointerCapture(e.pointerId);
@@ -162,15 +206,28 @@ cv.onpointerdown = (e) => {
 cv.onpointermove = (e) => {
   const p = pos(e); cur = p;
   if (!drag) return;
-  if (tool === 'lasso') tmpPts.push(p); else tmpPts[1] = p;
+  if (dragTool === 'lasso' || dragTool === 'ctrl') tmpPts.push(p); else tmpPts[1] = p;
 };
-cv.onpointerup = () => {
+cv.onpointerup = (e) => {
   if (!drag) return;
-  drag = null;
-  if (tool === 'lasso') commitPoly(tmpPts); else commitRect(tmpPts[0], tmpPts[1]);
-  tmpPts = [];
+  drag = false; cur = pos(e);
+  const moved = Math.hypot(cur.x - downAt.x, cur.y - downAt.y), small = moved < closeR() / 3;
+  const pts = tmpPts; tmpPts = [];
+  if (dragTool === 'ctrl') {
+    if (small) withOp(dragOp, () => wand(Math.floor(downAt.x), Math.floor(downAt.y)));
+    else withOp(dragOp, () => commitPoly(pts));
+    return;
+  }
+  if (small) { pickRegionAt(downAt); return; }
+  withOp(dragOp, () => (dragTool === 'lasso' ? commitPoly(pts) : commitRect(pts[0], pts[1])));
 };
-cv.ondblclick = () => { if (tool === 'poly' && tmpPts.length >= 4) { tmpPts.pop(); finishPoly(); } };
+cv.ondblclick = (e) => {
+  if (!img || e.ctrlKey || e.metaKey) return;
+  if (tool === 'poly' && tmpPts.length >= 4) { tmpPts.pop(); finishPoly(); return; }
+  if (tool === 'wand' || tool === 'poly') return;
+  const p = pos(e); withOp(modOp(e), () => wand(Math.floor(p.x), Math.floor(p.y)));
+};
+cv.oncontextmenu = (e) => { e.preventDefault(); if (tool === 'poly' && tmpPts.length) tmpPts.pop(); };
 window.addEventListener('keydown', (e) => {
   if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
   if (e.key === 'Enter' && tool === 'poly' && tmpPts.length >= 3) finishPoly();
@@ -182,7 +239,7 @@ window.addEventListener('keydown', (e) => {
 function updateList() {
   $('regList').innerHTML = regions.map((r) =>
     '<div class="reg' + (r.id === active ? ' on' : '') + '" data-id="' + r.id + '"><span>' + r.name + '</span><span class="tag">' +
-    (r.vid ? 'klip' : r.mode !== 'none' ? 'efek' : '') + '</span></div>').join('') ||
+    (r.vid ? 'klip' : r.mode !== 'none' ? MODE_NAME[r.mode] : '') + '</span></div>').join('') ||
     '<p class="hint">Belum ada area. Pilih objek di gambar.</p>';
 }
 $('regList').onclick = (e) => {
@@ -199,20 +256,22 @@ function syncUI() {
   const r = A();
   $('prompt').value = r ? r.prompt : '';
   $('mode').value = r ? r.mode : 'none';
-  $('cnt').value = r ? r.cnt : 180; $('spd').value = r ? r.spd : 3; $('fth').value = r ? r.fth : 4;
-  $('bAI').disabled = !r || aiBusy; $('bCrop').disabled = !r; $('bClr').disabled = !(r && r.vid);
+  $('str').value = r ? r.str : 50; $('depth').value = r ? r.depth : 90; $('cnt').value = r ? r.cnt : 180; $('spd').value = r ? r.spd : 3; $('fth').value = r ? r.fth : 4;
+  $('bAI').disabled = !r || aiBusy; $('bWeb').disabled = !r; $('bCrop').disabled = !r; $('bClr').disabled = !(r && r.vid);
 }
 $('prompt').oninput = () => { const r = A(); if (r) r.prompt = $('prompt').value; };
 $('mode').onchange = () => { const r = A(); if (r) { r.mode = $('mode').value; r.pKey = ''; updateList(); } };
 $('cnt').oninput = () => { const r = A(); if (r) { r.cnt = +$('cnt').value; r.pKey = ''; } };
 $('spd').oninput = () => { const r = A(); if (r) { r.spd = +$('spd').value; r.pKey = ''; } };
+$('str').oninput = () => { const r = A(); if (r) r.str = +$('str').value; };
+$('depth').oninput = () => { const r = A(); if (r) r.depth = +$('depth').value; };
 $('fth').oninput = () => { const r = A(); if (r) { r.fth = +$('fth').value; r.maskKey = ''; } };
 
 /* ---------- klip ---------- */
 function setVideo(r, url, msg, kind, actions) {
   const v = document.createElement('video');
   v.src = url; v.loop = true; v.muted = true; v.playsInline = true;
-  v.onloadeddata = () => { if (r.vid) r.vid.pause(); r.vid = v; v.play(); updateList(); syncUI(); setStatus(msg, kind, actions); };
+  v.onloadeddata = () => { if (r.vid) r.vid.pause(); r.vid = v; if (isFx(r.mode)) r.mode = 'none'; v.play(); updateList(); syncUI(); setStatus(msg, kind, actions); };
 }
 $('fVid').onchange = (e) => {
   const f = e.target.files[0], r = A();
@@ -223,44 +282,183 @@ $('fVid').onchange = (e) => {
 $('bClr').onclick = () => { const r = A(); if (r && r.vid) { r.vid.pause(); r.vid = null; r.box = null; updateList(); syncUI(); } };
 
 /* ---------- render area ---------- */
+const pCount = (r) => ({ embers: Math.ceil(r.cnt / 2), leaves: Math.ceil(r.cnt / 6), fireflies: Math.ceil(r.cnt / 8), smoke: Math.ceil(r.cnt / 10) }[r.mode] || r.cnt);
 function drawParts(r, b, p) {
-  if (r.pKey !== r.mode + r.cnt + r.spd + b.w + 'x' + b.h) {
-    r.pKey = r.mode + r.cnt + r.spd + b.w + 'x' + b.h;
-    const g = rng(12345); r.parts = [];
-    for (let i = 0; i < r.cnt; i++) r.parts.push({ x: g() * b.w, y: g() * b.h, r: g() * 2.2 + 0.8, k: 1 + Math.floor(g() * r.spd), m: 1 + Math.floor(g() * 2), d: g() * 6.283 });
+  const key = r.mode + r.cnt + r.spd + b.w + 'x' + b.h;
+  if (r.pKey !== key) {
+    r.pKey = key; const g = rng(12345); r.parts = [];
+    for (let i = 0, n = pCount(r); i < n; i++) r.parts.push({ x: g() * b.w, y: g() * b.h, r: g() * 2.2 + 0.8, k: 1 + Math.floor(g() * r.spd), m: 1 + Math.floor(g() * 2), m2: 1 + Math.floor(g() * 2), d: g() * 6.283, d2: g() * 6.283, c: Math.floor(g() * 4) });
   }
-  const S = Math.max(0.6, cv.width / 1280);
+  const S = Math.max(0.6, cv.width / 1280), cyc = cycles(), TAU = Math.PI * 2;
   for (const q of r.parts) {
-    if (r.mode === 'snow') {
-      const H = b.h + 8, y = ((q.y + p * q.k * H) % H) - 4, x = q.x + Math.sin(6.283 * q.m * p + q.d) * 10 * S;
-      lctx.fillStyle = 'rgba(255,255,255,' + (0.5 + q.r / 6) + ')';
-      lctx.beginPath(); lctx.arc(x, y, q.r * S, 0, 6.283); lctx.fill();
-    } else if (r.mode === 'rain') {
-      const H = b.h + 20, y = ((q.y + p * (q.k + 2) * H) % H) - 10;
-      lctx.strokeStyle = 'rgba(200,220,255,0.45)'; lctx.lineWidth = q.r * 0.6 * S;
-      lctx.beginPath(); lctx.moveTo(q.x, y); lctx.lineTo(q.x - 3 * S, y - q.r * 8 * S); lctx.stroke();
-    } else {
-      const H = b.h + 8, y = b.h + 4 - ((q.y + p * H) % H), x = q.x + Math.sin(6.283 * q.m * p + q.d) * 6 * S;
-      const a = 0.3 + 0.7 * Math.abs(Math.sin(Math.PI * q.m * 2 * p + q.d));
-      lctx.fillStyle = 'rgba(255,220,150,' + a + ')';
-      lctx.beginPath(); lctx.arc(x, y, q.r * S, 0, 6.283); lctx.fill();
+    switch (r.mode) {
+      case 'snow': {
+        const H = b.h + 8, y = ((q.y + p * cyc * q.k * H) % H) - 4, x = q.x + Math.sin(TAU * q.m * cyc * p + q.d) * 10 * S;
+        lctx.fillStyle = 'rgba(255,255,255,' + (0.5 + q.r / 6) + ')'; lctx.beginPath(); lctx.arc(x, y, q.r * S, 0, TAU); lctx.fill(); break;
+      }
+      case 'rain': {
+        const H = b.h + 20, y = ((q.y + p * cyc * (q.k + 2) * H) % H) - 10;
+        lctx.strokeStyle = 'rgba(200,220,255,0.45)'; lctx.lineWidth = q.r * 0.6 * S;
+        lctx.beginPath(); lctx.moveTo(q.x, y); lctx.lineTo(q.x - 3 * S, y - q.r * 8 * S); lctx.stroke(); break;
+      }
+      case 'spark': {
+        const H = b.h + 8, y = b.h + 4 - ((q.y + p * cyc * H) % H), x = q.x + Math.sin(TAU * q.m * cyc * p + q.d) * 6 * S;
+        const a = 0.3 + 0.7 * Math.abs(Math.sin(Math.PI * q.m * 2 * cyc * p + q.d));
+        lctx.fillStyle = 'rgba(255,220,150,' + a + ')'; lctx.beginPath(); lctx.arc(x, y, q.r * S, 0, TAU); lctx.fill(); break;
+      }
+      case 'stars': {
+        const a = 0.15 + 0.85 * Math.pow(Math.abs(Math.sin(Math.PI * q.m * cyc * p + q.d)), 3);
+        lctx.fillStyle = 'rgba(255,250,220,' + a + ')'; lctx.beginPath(); lctx.arc(q.x, q.y, q.r * S * 0.9, 0, TAU); lctx.fill();
+        if (q.r > 2.2) {
+          lctx.strokeStyle = 'rgba(255,250,220,' + a * 0.7 + ')'; lctx.lineWidth = S; lctx.beginPath();
+          lctx.moveTo(q.x - q.r * 3 * S, q.y); lctx.lineTo(q.x + q.r * 3 * S, q.y); lctx.moveTo(q.x, q.y - q.r * 3 * S); lctx.lineTo(q.x, q.y + q.r * 3 * S); lctx.stroke();
+        }
+        break;
+      }
+      case 'embers': {
+        const H = b.h + 8, f = ((q.y + p * cyc * q.k * H) % H) / H, y = b.h + 4 - f * H, x = q.x + Math.sin(TAU * q.m * cyc * p + q.d) * 14 * S;
+        const a = (1 - f) * (0.5 + 0.5 * Math.abs(Math.sin(Math.PI * q.m * 3 * cyc * p + q.d)));
+        lctx.fillStyle = 'rgba(255,' + (110 + q.c * 30) + ',40,' + a + ')'; lctx.beginPath(); lctx.arc(x, y, q.r * S * 0.8 * (1 - f * 0.5), 0, TAU); lctx.fill(); break;
+      }
+      case 'fireflies': {
+        const x = q.x + Math.sin(TAU * q.m * cyc * p + q.d) * 28 * S, y = q.y + Math.cos(TAU * q.m2 * cyc * p + q.d2) * 20 * S;
+        const a = Math.pow(Math.abs(Math.sin(Math.PI * (q.m + 1) * cyc * p + q.d)), 2), rad = (6 + q.r * 3) * S;
+        const gr = lctx.createRadialGradient(x, y, 0, x, y, rad);
+        gr.addColorStop(0, 'rgba(220,255,120,' + a + ')'); gr.addColorStop(1, 'rgba(220,255,120,0)');
+        lctx.fillStyle = gr; lctx.fillRect(x - rad, y - rad, rad * 2, rad * 2); break;
+      }
+      case 'leaves': {
+        const H = b.h + 20, y = ((q.y + p * cyc * q.k * H) % H) - 10, x = q.x + Math.sin(TAU * q.m * cyc * p + q.d) * 24 * S;
+        const cols = ['#b5651d', '#d98b2b', '#8a9a2b', '#a0412d'];
+        lctx.save(); lctx.translate(x, y); lctx.rotate(TAU * q.m * cyc * p + q.d); lctx.globalAlpha = 0.9; lctx.fillStyle = cols[q.c % 4];
+        lctx.beginPath(); lctx.ellipse(0, 0, q.r * 3.2 * S, q.r * 1.6 * S, 0, 0, TAU); lctx.fill(); lctx.restore(); break;
+      }
+      case 'smoke': {
+        const H = b.h + 60, f = ((q.y + p * cyc * q.k * H) % H) / H, y = b.h + 30 - f * H, x = q.x + Math.sin(TAU * q.m * cyc * p + q.d) * 20 * S;
+        const rad = (18 + q.r * 10) * S * (1 + f * 1.2), a = 0.13 * (1 - f) * (f < 0.1 ? f / 0.1 : 1);
+        const gr = lctx.createRadialGradient(x, y, 0, x, y, rad);
+        gr.addColorStop(0, 'rgba(225,225,230,' + a + ')'); gr.addColorStop(1, 'rgba(225,225,230,0)');
+        lctx.fillStyle = gr; lctx.fillRect(x - rad, y - rad, rad * 2, rad * 2); break;
+      }
+      default: break;
     }
   }
 }
+function rowsWarp(b, m, dxFn, srcYFn) {
+  const step = Math.max(1, Math.round(b.h / 450)), H = img.naturalHeight;
+  for (let y = 0; y < b.h; y += step) {
+    const sy = srcYFn ? Math.max(-b.y, Math.min(H - b.y - step, srcYFn(y))) : y;
+    lctx.drawImage(img, b.x - m, b.y + sy, b.w + 2 * m, step, dxFn(y) - m, y, b.w + 2 * m, step);
+  }
+}
+function blinkAmt(T, t) {
+  const D = 0.32, n = Math.max(1, Math.round(T / 4));
+  t = ((t % T) + T) % T;
+  for (let i = 0; i < n; i++) {
+    const jit = Math.sin((i + 1) * 12.9898) * 0.5 * (T / n) * 0.25;
+    const s = Math.min(Math.max((i + 0.5) * (T / n) - D / 2 + jit, 0), T - D);
+    const dt = t - s;
+    if (dt >= 0 && dt < D) {
+      const u = dt / D;
+      if (u < 0.35) { const x = u / 0.35; return 1 - (1 - x) * (1 - x); }
+      if (u < 0.45) return 1;
+      const x = (u - 0.45) / 0.55; return 1 - x * x * (3 - 2 * x);
+    }
+  }
+  return 0;
+}
+function getLid(r, b) {
+  const key = r.ver + '|' + b.x + ',' + b.y + ',' + b.w + ',' + b.h;
+  if (r.lid && r.lidKey === key) return r.lid;
+  const id = ensureImgData(), W = id.width, H = id.height, bb = r.bbox;
+  const sd = r.sel.getContext('2d').getImageData(bb.x, bb.y, bb.w, bb.h).data;
+  const c = document.createElement('canvas'); c.width = b.w; c.height = b.h;
+  const g = c.getContext('2d');
+  const px = (x, y) => { x = Math.max(0, Math.min(W - 1, x)); y = Math.max(0, Math.min(H - 1, y)); const i = (y * W + x) * 4; return [id.data[i], id.data[i + 1], id.data[i + 2]]; };
+  const avg = (x0, y, dir) => { let a = 0, e = 0, f = 0; for (let k = 2; k <= 6; k++) { const q = px(x0 + dir * k, y); a += q[0]; e += q[1]; f += q[2]; } return [Math.round(a / 5), Math.round(e / 5), Math.round(f / 5)]; };
+  for (let y = 0; y < bb.h; y++) {
+    let xl = -1, xr = -1;
+    for (let x = 0; x < bb.w; x++) if (sd[(y * bb.w + x) * 4 + 3] > 127) { if (xl < 0) xl = x; xr = x; }
+    if (xl < 0) continue;
+    const cl = avg(bb.x + xl, bb.y + y, -1), cr = avg(bb.x + xr, bb.y + y, 1);
+    const ox = bb.x - b.x + xl, oy = bb.y - b.y + y, w = xr - xl + 1;
+    const gr = g.createLinearGradient(ox, 0, ox + w, 0);
+    gr.addColorStop(0, 'rgb(' + cl.join(',') + ')'); gr.addColorStop(1, 'rgb(' + cr.join(',') + ')');
+    g.fillStyle = gr; g.fillRect(ox, oy, w, 1.3);
+  }
+  const sm = document.createElement('canvas'); sm.width = b.w; sm.height = b.h;
+  const sg = sm.getContext('2d'); sg.filter = 'blur(2px)'; sg.drawImage(c, 0, 0);
+  r.lid = sm; r.lidKey = key; return sm;
+}
+function drawBlink(r, b, p) {
+  const c = blinkAmt(loopSec(), p * loopSec());
+  if (c <= 0.001) return;
+  const bb = r.bbox, top = bb.y - b.y, hh = bb.h * (r.depth / 100) * c;
+  lctx.save(); lctx.beginPath(); lctx.rect(0, top, b.w, hh); lctx.clip();
+  lctx.drawImage(getLid(r, b), 0, 0);
+  const sh = Math.max(2, bb.h * 0.14), y = top + hh;
+  const gr = lctx.createLinearGradient(0, y - sh, 0, y);
+  gr.addColorStop(0, 'rgba(60,35,25,0)'); gr.addColorStop(1, 'rgba(60,35,25,' + (0.4 * c) + ')');
+  lctx.fillStyle = gr; lctx.fillRect(0, y - sh, b.w, sh);
+  lctx.restore();
+}
 function drawFx(r, b, p) {
-  lctx.drawImage(img, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
-  if (r.mode === 'shine') {
-    const q = (p * Math.max(1, Math.round(r.spd / 3))) % 1;
-    const bw = b.w * 0.35, k = -0.35, xs = -bw, xe = b.w - k * b.h;
-    const x = xs + q * (xe - xs);
-    lctx.save(); lctx.globalCompositeOperation = 'lighter'; lctx.transform(1, 0, k, 1, 0, 0);
-    const g = lctx.createLinearGradient(x, 0, x + bw, 0);
-    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,0.8)'); g.addColorStop(1, 'rgba(255,255,255,0)');
-    lctx.fillStyle = g; lctx.fillRect(x, 0, bw, b.h); lctx.restore();
-  } else {
-    lctx.save(); lctx.globalCompositeOperation = 'lighter';
-    lctx.fillStyle = 'rgba(255,255,255,' + (0.3 * (0.5 - 0.5 * Math.cos(6.283 * p))) + ')';
-    lctx.fillRect(0, 0, b.w, b.h); lctx.restore();
+  const cyc = cycles(), sf = Math.max(1, Math.round(r.spd / 3)), K = r.str / 50, TAU = Math.PI * 2;
+  const F = (mult) => TAU * cyc * sf * mult * p;
+  const base = () => lctx.drawImage(img, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+  const wash = (col, a) => { lctx.save(); lctx.globalCompositeOperation = 'lighter'; lctx.fillStyle = 'rgba(' + col + ',' + Math.max(0, a) + ')'; lctx.fillRect(0, 0, b.w, b.h); lctx.restore(); };
+  switch (r.mode) {
+    case 'shine': {
+      base();
+      const q = (p * cyc * sf) % 1, bw = b.w * 0.35, k = -0.35, xs = -bw, xe = b.w - k * b.h, x = xs + q * (xe - xs);
+      lctx.save(); lctx.globalCompositeOperation = 'lighter'; lctx.transform(1, 0, k, 1, 0, 0);
+      const g = lctx.createLinearGradient(x, 0, x + bw, 0);
+      g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,0.8)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      lctx.fillStyle = g; lctx.fillRect(x, 0, bw, b.h); lctx.restore(); break;
+    }
+    case 'pulse': base(); wash('255,255,255', 0.3 * (0.5 - 0.5 * Math.cos(F(1)))); break;
+    case 'blink': base(); drawBlink(r, b, p); break;
+    case 'flame': {
+      const A = Math.max(2, b.w * 0.07 * K), m = Math.ceil(A) + 3, s = 1 + 0.05 * K * Math.sin(F(21));
+      rowsWarp(b, m, (y) => A * Math.pow((b.h - y) / b.h, 1.6) * (0.6 * Math.sin(F(16) + y * 0.045) + 0.3 * Math.sin(F(27) + y * 0.08 + 1) + 0.25 * Math.sin(F(41) - y * 0.03 + 2)), (y) => b.h - (b.h - y) / s);
+      wash('255,150,40', 0.05 + 0.07 * K * (0.5 + 0.5 * Math.sin(F(33) + 1))); break;
+    }
+    case 'sway': {
+      const A = Math.max(2, Math.max(b.w, b.h) * 0.035 * K), m = Math.ceil(A * 1.4) + 3;
+      rowsWarp(b, m, (y) => A * Math.pow((b.h - y) / b.h, 1.3) * (Math.sin(F(2) + (b.h - y) / b.h * 1.6) + 0.35 * Math.sin(F(5) + y * 0.05))); break;
+    }
+    case 'flag': {
+      const A = Math.max(2, Math.min(b.w, b.h) * 0.09 * K), m = Math.ceil(A) + 3, step = 2, k = TAU * 1.5 / b.w;
+      for (let x = 0; x < b.w; x += step) {
+        const u = Math.pow(x / b.w, 0.8), ph = F(8) - k * x, dy = A * u * Math.sin(ph);
+        lctx.drawImage(img, b.x + x, b.y - m, step, b.h + 2 * m, x, dy - m, step, b.h + 2 * m);
+        const sh = 0.14 * u * Math.cos(ph);
+        lctx.fillStyle = sh > 0 ? 'rgba(255,255,255,' + sh + ')' : 'rgba(0,0,0,' + (-sh) + ')'; lctx.fillRect(x, 0, step, b.h);
+      }
+      break;
+    }
+    case 'water': {
+      const A = Math.max(1.5, Math.min(b.w, b.h) * 0.018 * K), m = Math.ceil(A * 1.5) + 3, k = TAU * 7 / b.h;
+      rowsWarp(b, m, (y) => A * (0.4 + 0.6 * y / b.h) * (Math.sin(F(6) + y * k) + 0.4 * Math.sin(F(11) - y * k * 1.7)));
+      wash('255,255,255', 0.025 + 0.03 * K * (0.5 + 0.5 * Math.sin(F(9)))); break;
+    }
+    case 'swing':
+      lctx.save(); lctx.translate(b.w / 2, 0); lctx.rotate(0.05 * K * Math.sin(F(4))); lctx.drawImage(img, -(b.x + b.w / 2), -b.y); lctx.restore(); break;
+    case 'breathe': {
+      const s = 1 + 0.025 * K * Math.sin(F(2));
+      lctx.save(); lctx.translate(b.w / 2, b.h / 2); lctx.scale(s, s); lctx.drawImage(img, -(b.x + b.w / 2), -(b.y + b.h / 2)); lctx.restore(); break;
+    }
+    case 'drift': {
+      const A = Math.max(2, b.w * 0.05 * K);
+      lctx.save(); lctx.translate(A * Math.sin(F(1)), A * 0.25 * Math.sin(F(1) + 1.2)); lctx.drawImage(img, -b.x, -b.y); lctx.restore(); break;
+    }
+    case 'glowflick': base(); wash('255,170,70', 0.2 * K * (0.5 + 0.25 * Math.sin(F(9)) + 0.15 * Math.sin(F(23) + 1) + 0.1 * Math.sin(F(37) + 2))); break;
+    case 'glow':
+      base(); lctx.save(); lctx.filter = 'blur(' + Math.max(3, Math.min(b.w, b.h) * 0.03) + 'px) brightness(1.5)';
+      lctx.globalCompositeOperation = 'lighter'; lctx.globalAlpha = Math.min(1, (0.25 + 0.3 * K) * (0.55 + 0.45 * Math.sin(F(2))));
+      base(); lctx.restore(); break;
+    case 'hue': lctx.filter = 'hue-rotate(' + (360 * p * cyc * sf) + 'deg) saturate(1.25)'; base(); lctx.filter = 'none'; break;
+    default: base();
   }
 }
 function getMask(r, b) {
@@ -283,7 +481,7 @@ function drawRegion(r, now) {
   }
   if (fx) {
     const T = loopSec(), el = recording ? (now - recStart) / 1000 : (now - t0) / 1000;
-    if (r.mode === 'shine' || r.mode === 'pulse') drawFx(r, b, (el / T) % 1);
+    if (isFx(r.mode)) { if (!hasVid) drawFx(r, b, (el / T) % 1); }
     else drawParts(r, b, (el / T) % 1);
   }
   lctx.globalCompositeOperation = 'destination-in';
@@ -317,8 +515,10 @@ function drawOverlay(now) {
     if (!r.bbox) continue;
     const on = r.id === active, busy = aiBusy && r.id === aiRegionId;
     if ((hide || (!on && !$('box').checked)) && !busy) continue;
-    ctx.globalAlpha = busy ? 0.25 + 0.2 * Math.sin(now / 250) : on ? 0.32 : 0.14;
-    ctx.drawImage(getTint(r), 0, 0);
+    if (busy || !(r.vid || r.mode !== 'none')) {
+      ctx.globalAlpha = busy ? 0.25 + 0.2 * Math.sin(now / 250) : on ? 0.32 : 0.14;
+      ctx.drawImage(getTint(r), 0, 0);
+    }
     ctx.globalAlpha = on || busy ? 1 : 0.55;
     ctx.drawImage(getOutline(r), 0, 0);
     if (busy) {
@@ -335,8 +535,9 @@ function drawOverlay(now) {
   ctx.globalAlpha = 1; ctx.lineWidth = lw; ctx.setLineDash([8, 6]); ctx.strokeStyle = '#ffffff';
   if (tmpPts.length) {
     ctx.beginPath();
-    if (tool === 'rect') { const a = tmpPts[0], b = tmpPts[1]; ctx.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y)); }
-    else { tmpPts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y))); if (tool === 'poly' && cur) ctx.lineTo(cur.x, cur.y); }
+    const tt = drag ? dragTool : tool;
+    if (tt === 'rect') { const a = tmpPts[0], b = tmpPts[1]; ctx.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y)); }
+    else { tmpPts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y))); if (tt === 'poly' && cur) ctx.lineTo(cur.x, cur.y); }
     ctx.stroke();
   }
   ctx.restore();
@@ -366,6 +567,7 @@ const ASPECTS = {
   xai: [{ k: '16:9', v: 16 / 9 }, { k: '9:16', v: 9 / 16 }, { k: '1:1', v: 1 }, { k: '4:3', v: 4 / 3 }, { k: '3:4', v: 3 / 4 }]
 };
 const EXAMPLES = {
+  blink: 'The woman blinks her eyes naturally, a soft slow human blink with realistic eyelid motion, once or twice. Her head, face and body stay completely still.',
   text: 'The letters glow with a soft pulsing neon light and a bright shine sweeps across them, keeping the exact same shapes and colors.',
   candle: 'The candle flame flickers gently and realistically, with soft natural movement and subtle changes in its glow.',
   fire: 'The flames dance naturally and realistically, with embers and a softly changing warm glow.',
@@ -409,22 +611,28 @@ $('bUninst').onclick = async () => {
   if (r && r.error) $('uMsg').textContent = r.error;
 };
 $('aiProv').onchange = fillProvider;
-$('pEx').onchange = () => { const t = EXAMPLES[$('pEx').value], r = A(); if (t && r) { r.prompt = t; $('prompt').value = t; } };
+$('pEx').onchange = () => {
+  const t = EXAMPLES[$('pEx').value], r = A();
+  if (t && r) { r.prompt = t; $('prompt').value = t; }
+  if ($('pEx').value === 'blink') { $('ctx').value = 2.8; setStatus('Konteks dinaikkan ke 2,8 supaya AI melihat wajah utuh. Yang tampil tetap hanya area seleksi (mata).'); }
+};
 window.api.onAiStatus((t) => setStatus(t, undefined, undefined, aiNote ? 'Prompt terkirim: «' + aiNote + '»' : ''));
 $('bAIx').onclick = () => window.api.aiCancel();
 
 function explainError(raw, prov) {
   const useFx = () => {
     const r = A(); if (!r) return;
-    r.mode = 'shine'; r.pKey = ''; $('mode').value = 'shine'; updateList();
-    setStatus('Selesai: efek "Kilau menyapu" (gratis) dipasang dan langsung terlihat di area.', 'ok');
+    const m = guessFx(r.prompt);
+    r.mode = m; r.pKey = ''; $('mode').value = m; updateList();
+    setStatus('Selesai: efek "' + MODE_NAME[m] + '" (gratis) dipasang dan langsung terlihat di area.', 'ok');
   };
   const other = prov === 'gemini' ? 'xai' : 'gemini';
   const swap = () => { $('aiProv').value = other; fillProvider(); openSettings(); };
+  const manual = () => $('bCrop').click();
   const acts = [{ label: 'Pakai efek bawaan (gratis)', fn: useFx }, { label: 'Pindah ke ' + (other === 'xai' ? 'Grok' : 'Gemini'), fn: swap }];
   const name = prov === 'gemini' ? 'Gemini Omni' : 'Grok Imagine';
   if (/429/.test(raw) && /free tier|limit: 0/i.test(raw))
-    return { msg: 'Akun API Gemini kamu masih Free Tier, dan model video ' + name + ' tidak tersedia di tier gratis (limit 0). Aktifkan billing/upgrade di aistudio.google.com, atau pakai Grok, atau efek bawaan yang gratis.', actions: acts, raw: true };
+    return { msg: 'API key ini masih Free Tier. Langganan Google AI Pro (Gemini Pro) tidak sama dengan billing API, jadi key tetap Free Tier dan model video ' + name + ' limit 0. Pilihan: pakai Gemini Pro lewat web secara manual, aktifkan billing API di aistudio.google.com (Set up billing, prepay minimal $5), pakai Grok, atau efek bawaan gratis.', actions: [{ label: 'Pakai Gemini Pro via web (manual)', fn: manual }, ...acts], raw: true };
   if (/429/.test(raw))
     return { msg: 'Batas permintaan atau kuota API tercapai. Tunggu beberapa menit lalu coba lagi, atau cek kuota dan saldo akun.', actions: acts, raw: true };
   if (/HTTP (401|403)|API key|permission/i.test(raw))
@@ -464,13 +672,16 @@ function renderSend(box) {
 }
 $('bCrop').onclick = async () => {
   const r = A(); if (!r) return;
-  const { box } = buildSend(r, ASPECTS[$('aiProv').value], +$('ctx').value);
+  const { box, aspect } = buildSend(r, ASPECTS[$('aiProv').value], +$('ctx').value);
+  r.box = box; // klip yang diunggah kemudian akan dipasang tepat di kotak ini
+  try { await navigator.clipboard.writeText(r.prompt.trim() + ($('aiAuto').checked ? SUFFIX : '')); } catch { /* abaikan */ }
   const blob = await new Promise((res) => renderSend(box).toBlob(res, 'image/png'));
   const out = await window.api.saveFile({ name: r.name.replace(/\s+/g, '-') + '.png', ext: 'png', bytes: await blob.arrayBuffer() });
-  if (out.ok) setStatus('Gambar disimpan: ' + out.path);
+  if (out.ok) setStatus('Gambar disimpan dan prompt disalin. Upload gambar + tempel prompt di gemini.google.com atau aistudio.google.com (pilih rasio ' + aspect.k + '). Setelah videonya diunduh, klik "Pakai klip sendiri".', 'ok');
 };
 $('bAI').onclick = async () => {
   const r = A(); if (!r) return;
+  if (!r.prompt.trim()) { setStatus('Isi prompt gerakan dulu untuk ' + r.name + '.', 'err'); $('prompt').focus(); return; }
   const prov = $('aiProv').value;
   const ks = await window.api.keysStatus();
   if (!ks[prov]) { setStatus('Masukkan API key dulu.'); openSettings(); return; }
@@ -495,33 +706,106 @@ $('bAI').onclick = async () => {
     [{ label: 'Tampilkan garis seleksi', fn: () => { $('hideSel').checked = false; setStatus('Garis seleksi ditampilkan.'); } }]);
 };
 
+/* ---------- Web AI tertanam ---------- */
+let tabNow = 'canvas', webRegionId = null;
+const SITE_NAME = { gemini: 'Gemini', grok: 'Grok' };
+const stageRect = () => { const b = $('stage').getBoundingClientRect(); return { x: b.left, y: b.top, w: b.width, h: b.height }; };
+async function setTab(t) {
+  tabNow = t;
+  document.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+  $('webAct').hidden = t === 'canvas';
+  if (t === 'canvas') { await window.api.webHide(); return; }
+  $('webSite').value = t;
+  const r = await window.api.webShow({ site: t, bounds: stageRect() });
+  if (r && r.error) setStatus('Gagal: ' + r.error, 'err');
+  else setStatus('Panel ' + SITE_NAME[t] + ' terbuka. Login sekali dengan akun Anda, lalu pilih area dan klik "Jalankan di web".');
+}
+document.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => setTab(b.dataset.tab); });
+new ResizeObserver(() => { if (tabNow !== 'canvas') window.api.webBounds(stageRect()); }).observe($('stage'));
+$('webSite').onchange = () => { if (tabNow !== 'canvas') setTab($('webSite').value); };
+$('wReload').onclick = () => window.api.webReload();
+function nextPending(cur) {
+  return regions.find((x) => x !== cur && !x.vid && x.prompt.trim());
+}
+function placeWebClip(p, fromLatest) {
+  const r = regions.find((x) => x.id === p.regionId) || A();
+  if (!r) { setStatus('Video diterima tapi belum ada area. Pilih objek dulu lalu ambil lagi.', 'err'); return; }
+  active = r.id;
+  r.box = p.box || r.box || null;
+  $('hideSel').checked = true;
+  const nx = nextPending(r);
+  const acts = [{ label: 'Tampilkan garis seleksi', fn: () => { $('hideSel').checked = false; setStatus('Garis seleksi ditampilkan.'); } }];
+  if (nx) acts.push({ label: 'Lanjut: ' + nx.name, fn: () => { active = nx.id; updateList(); syncUI(); $('bWeb').click(); } });
+  setTab('canvas');
+  setVideo(r, URL.createObjectURL(new Blob([p.bytes], { type: 'video/mp4' })),
+    'Selesai! Video dari web langsung bergerak di dalam seleksi ' + r.name + (p.note || '') + '. Tersimpan di ' + p.path, 'ok', acts);
+}
+window.api.onWebClip((p) => placeWebClip(p));
+window.api.onWebStatus((s) => setStatus(s.text, s.kind || undefined));
+$('wLatest').onclick = async () => {
+  const p = await window.api.webLatest();
+  if (p.error) { setStatus(p.error, 'err'); return; }
+  placeWebClip(p, true);
+};
+$('bWeb').onclick = async () => {
+  const r = A(); if (!r) return;
+  if (!r.prompt.trim()) { setStatus('Isi prompt gerakan dulu untuk ' + r.name + '.', 'err'); $('prompt').focus(); return; }
+  const site = $('webSite').value;
+  const { box } = buildSend(r, ASPECTS[site === 'grok' ? 'xai' : 'gemini'], +$('ctx').value);
+  const blob = await new Promise((res) => renderSend(box).toBlob(res, 'image/png'));
+  const prompt = r.prompt.trim() + ($('aiAuto').checked ? SUFFIX : '');
+  r.box = box; webRegionId = r.id;
+  aiNote = r.prompt.trim().slice(0, 140);
+  if (tabNow !== site) { await setTab(site); await new Promise((x) => setTimeout(x, 3500)); }
+  setStatus('Mengirim gambar + prompt ke ' + SITE_NAME[site] + '…', 'busy', null, 'Prompt: «' + aiNote + '»');
+  const res = await window.api.webSend({
+    image: await blob.arrayBuffer(), prompt, autoSubmit: $('webAuto').checked,
+    loop: $('aiLoop').checked, xfade: +$('aiX').value || 1, regionId: r.id, box
+  });
+  aiNote = '';
+  if (res.error) setStatus('Gagal: ' + res.error, 'err'); else setStatus(res.msg, 'busy');
+};
+
 /* ---------- ekspor ---------- */
 $('bAudio').onclick = async () => {
   const p = await window.api.pickAudio();
   if (p) { audioPath = p; $('audioName').textContent = p.split(/[\\/]/).pop(); }
 };
-window.api.onProgress((p) => { $('prog').style.width = Math.round(p * 100) + '%'; });
+window.api.onProgress((p) => { $('prog').style.width = Math.round(50 + p * 50) + '%'; });
+const fmt = (t) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0');
 $('bRec').onclick = async () => {
   if (!img || recording) return;
+  if (tabNow !== 'canvas') await setTab('canvas');
   const T = loopSec(), fps = +$('fps').value, totalMin = +$('totalMin').value || 0;
   if (audioPath && totalMin <= 0) { setStatus('Isi "Durasi total (menit)" bila memakai audio.'); return; }
   if (!window.MediaRecorder) { setStatus('MediaRecorder tidak tersedia.'); return; }
+  const outPath = await window.api.pickOutput();
+  if (!outPath) { setStatus('Dibatalkan.'); return; }
   $('bRec').disabled = true; $('prog').style.width = '0';
   const mt = ['video/webm;codecs=vp9', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
-  const rec = new MediaRecorder(cv.captureStream(fps), { mimeType: mt, videoBitsPerSecond: 12000000 });
-  const chunks = []; rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  const rec = new MediaRecorder(cv.captureStream(fps), { mimeType: mt, videoBitsPerSecond: T > 60 ? 8000000 : 12000000 });
+  const recId = await window.api.recBegin();
+  let chain = Promise.resolve();
+  rec.ondataavailable = (e) => { if (e.data.size) { const d = e.data; chain = chain.then(async () => window.api.recChunk(recId, await d.arrayBuffer())); } };
   const stopped = new Promise((r) => { rec.onstop = r; });
   for (const r of regions) if (r.vid) { r.vid.currentTime = 0; try { await r.vid.play(); } catch { /* abaikan */ } }
   recording = true; recStart = performance.now(); rec.start(1000);
-  const tick = setInterval(() => setStatus('Merekam… ' + Math.max(0, Math.ceil(T - (performance.now() - recStart) / 1000)) + ' dtk'), 250);
+  const tick = setInterval(() => {
+    const el = (performance.now() - recStart) / 1000;
+    setStatus('Merekam ' + fmt(Math.min(el, T)) + ' / ' + fmt(T) + ' (jangan tutup jendela)', 'busy');
+    $('prog').style.width = Math.min(100, Math.round(el / T * 50)) + '%';
+  }, 500);
   await new Promise((r) => setTimeout(r, T * 1000 + 150));
-  rec.stop(); await stopped; clearInterval(tick); recording = false;
-  setStatus('Mengonversi dengan ffmpeg…');
-  const buf = await new Blob(chunks, { type: 'video/webm' }).arrayBuffer();
-  const res = await window.api.exportVideo({ webm: buf, loopSec: T, fps, totalMin, audioPath });
+  rec.stop(); await stopped; await chain; clearInterval(tick); recording = false;
+  setStatus('Mengonversi dengan ffmpeg…', 'busy');
+  const res = await window.api.exportVideo({ recId, outPath, loopSec: T, fps, totalMin, audioPath });
   $('bRec').disabled = false;
   if (res.canceled) setStatus('Dibatalkan.');
-  else if (res.error) setStatus('Gagal: ' + res.error);
-  else { setStatus('Selesai: ' + res.path); window.api.reveal(res.path); }
+  else if (res.error) setStatus('Gagal: ' + res.error, 'err');
+  else { setStatus('Selesai: ' + res.path, 'ok'); window.api.reveal(res.path); }
 };
-fillProvider(); updateList(); syncUI();
+function buildModeSelects() {
+  const html = MODES.map((g) => '<optgroup label="' + g[0] + '">' + g[1].map((m) => '<option value="' + m[0] + '">' + m[1] + '</option>').join('') + '</optgroup>').join('');
+  $('mode').innerHTML = html; $('defMode').innerHTML = html; $('defMode').value = 'shine';
+}
+buildModeSelects(); fillProvider(); updateList(); syncUI();

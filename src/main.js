@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, dialog, shell, safeStorage } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, shell, safeStorage, session, clipboard, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -16,7 +16,7 @@ function createWindow() {
     icon: path.join(__dirname, '..', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true, nodeIntegration: false, sandbox: true
+      contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false
     }
   });
   win.loadFile(path.join(__dirname, 'index.html'));
@@ -248,19 +248,39 @@ ipcMain.handle('audio:pick', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters: [{ name: 'Audio', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg'] }] });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.handle('export:run', async (_e, { webm, loopSec, fps, totalMin, audioPath }) => {
+const recs = new Map();
+ipcMain.handle('export:pick', async () => {
   const r = await dialog.showSaveDialog(win, { defaultPath: 'animasi.mp4', filters: [{ name: 'MP4', extensions: ['mp4'] }] });
-  if (r.canceled || !r.filePath) return { canceled: true };
-  const out = r.filePath;
+  return r.canceled || !r.filePath ? null : r.filePath;
+});
+ipcMain.handle('rec:begin', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'regionrec-')), file = path.join(dir, 'rec.webm');
+  fs.writeFileSync(file, ''); const id = String(Date.now()) + Math.random().toString(36).slice(2, 6);
+  recs.set(id, { dir, file }); return id;
+});
+ipcMain.handle('rec:chunk', (_e, id, buf) => {
+  const r = recs.get(id); if (!r) return false;
+  fs.appendFileSync(r.file, Buffer.from(buf)); return true;
+});
+ipcMain.handle('export:run', async (_e, { recId, webm, outPath, loopSec, fps, totalMin, audioPath }) => {
+  let out = outPath;
+  if (!out) {
+    const r = await dialog.showSaveDialog(win, { defaultPath: 'animasi.mp4', filters: [{ name: 'MP4', extensions: ['mp4'] }] });
+    if (r.canceled || !r.filePath) return { canceled: true };
+    out = r.filePath;
+  }
+  const rec = recId ? recs.get(recId) : null;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'regionanim-'));
-  const inWebm = path.join(tmp, 'in.webm'), step1 = path.join(tmp, 'loop.mp4');
+  const step1 = path.join(tmp, 'loop.mp4');
   const prog = (p) => send('export:progress', p);
   try {
-    fs.writeFileSync(inWebm, Buffer.from(webm));
+    let src;
+    if (rec) src = rec.file;
+    else { src = path.join(tmp, 'in.webm'); fs.writeFileSync(src, Buffer.from(webm)); }
     const D = totalMin > 0 ? totalMin * 60 : 0;
     const needStep2 = D > 0 || !!audioPath;
     await runFfmpeg([
-      '-y', '-i', inWebm, '-t', String(loopSec),
+      '-y', '-i', src, '-t', String(loopSec),
       '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-r', String(fps),
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p', '-an',
       '-movflags', '+faststart', needStep2 ? step1 : out
@@ -278,7 +298,120 @@ ipcMain.handle('export:run', async (_e, { webm, loopSec, fps, totalMin, audioPat
     prog(1);
     return { ok: true, path: out };
   } catch (e) { return { error: e.message }; }
-  finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* abaikan */ } }
+  finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* abaikan */ }
+    if (rec) { try { fs.rmSync(rec.dir, { recursive: true, force: true }); } catch { /* abaikan */ } recs.delete(recId); }
+  }
+});
+
+
+/* ---------- Web AI tertanam (Gemini / Grok di dalam aplikasi) ---------- */
+// Tampilan web asli (login pakai akun Anda sendiri, tanpa API key). Gambar + prompt dikirim lewat
+// clipboard/paste, dan video yang diunduh dari halaman itu otomatis dikirim balik ke area terpilih.
+const WEB_PART = 'persist:webai';
+const WEB_SITES = {
+  gemini: { url: 'https://gemini.google.com/app', lead: 'Using the attached image as the first frame, generate a short video. ' },
+  grok: { url: 'https://grok.com/imagine', lead: '' }
+};
+let webView = null, webSite = null, webPending = null, webHooked = false;
+const VIDEO_EXT = /\.(mp4|webm|mov|m4v)$/i;
+const webStatus = (t, kind) => send('web:status', { text: t, kind: kind || '' });
+
+function ensureWeb() {
+  if (webView && !webView.webContents.isDestroyed()) return webView;
+  const ses = session.fromPartition(WEB_PART);
+  // Google menolak login jika User-Agent memuat "Electron", jadi dibuat seperti Chrome biasa.
+  ses.setUserAgent(ses.getUserAgent().replace(/\sElectron\/\S+/, '').replace(/\sregion-animator\/\S+/i, ''));
+  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(['clipboard-sanitized-write', 'fullscreen'].includes(perm)));
+  webView = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  webView.setVisible(false);
+  win.contentView.addChildView(webView);
+  const wc = webView.webContents;
+  wc.setWindowOpenHandler(({ url }) => { if (/^https:/i.test(url)) wc.loadURL(url); return { action: 'deny' }; });
+  if (!webHooked) { webHooked = true; ses.on('will-download', onWebDownload); }
+  return webView;
+}
+function onWebDownload(_e, item) {
+  const name = item.getFilename() || 'unduhan';
+  const isVid = /^video\//i.test(item.getMimeType() || '') || VIDEO_EXT.test(name);
+  const dir = path.join(app.getPath('videos'), 'RegionAnimator');
+  fs.mkdirSync(dir, { recursive: true });
+  const ext = (/\.[A-Za-z0-9]{2,4}$/.exec(name) || ['.mp4'])[0];
+  const file = path.join(dir, 'web-' + Date.now() + ext);
+  item.setSavePath(file);
+  if (isVid) webStatus('Mengunduh video dari web…', 'busy');
+  item.once('done', async (_ev, state) => {
+    if (state !== 'completed') { webStatus('Unduhan dibatalkan atau gagal.', 'err'); return; }
+    if (!isVid) { webStatus('File "' + name + '" bukan video, tidak dipasang. Tersimpan di ' + file, ''); return; }
+    try {
+      let out = file;
+      const o = webPending;
+      let note = '';
+      if (o && o.loop) {
+        webStatus('Membuat loop mulus…', 'busy');
+        try { const lp = file.replace(/\.[^.]+$/, '') + '-loop.mp4'; await makeLoop(file, lp, o.xfade || 1); out = lp; }
+        catch (e) { note = ' (loop mulus gagal: ' + e.message.slice(0, 120) + ', dipakai klip asli)'; }
+      }
+      send('web:clip', { path: out, bytes: fs.readFileSync(out), regionId: o ? o.regionId : null, box: o ? o.box : null, note });
+      webPending = null;
+    } catch (e) { webStatus('Gagal memproses video: ' + e.message, 'err'); }
+  });
+}
+const toRect = (b) => ({ x: Math.round(b.x), y: Math.round(b.y), width: Math.max(1, Math.round(b.w)), height: Math.max(1, Math.round(b.h)) });
+ipcMain.handle('web:show', (_e, { site, bounds }) => {
+  if (!WEB_SITES[site]) return { error: 'Situs tidak dikenal.' };
+  const v = ensureWeb();
+  v.setBounds(toRect(bounds)); v.setVisible(true);
+  if (webSite !== site) { webSite = site; v.webContents.loadURL(WEB_SITES[site].url).catch(() => {}); }
+  return { ok: true };
+});
+ipcMain.handle('web:bounds', (_e, b) => { if (webView) webView.setBounds(toRect(b)); });
+ipcMain.handle('web:hide', () => { if (webView) webView.setVisible(false); });
+ipcMain.handle('web:reload', () => { if (webView && webSite) webView.webContents.loadURL(WEB_SITES[webSite].url).catch(() => {}); });
+ipcMain.handle('web:send', async (_e, { image, prompt, autoSubmit, loop, xfade, regionId, box }) => {
+  if (!webView || !webSite) return { error: 'Panel web belum dibuka.' };
+  const wc = webView.webContents;
+  try {
+    const img = nativeImage.createFromBuffer(Buffer.from(image));
+    if (img.isEmpty()) return { error: 'Gambar kiriman tidak terbaca.' };
+    webPending = { loop: !!loop, xfade, regionId, box };
+    const text = WEB_SITES[webSite].lead + prompt;
+    webStatus('Mengisi gambar dan prompt di halaman web…', 'busy');
+    const sel = await wc.executeJavaScript(`(() => {
+      const S = ['rich-textarea div[contenteditable="true"]','div.ql-editor[contenteditable="true"]','div[contenteditable="true"][role="textbox"]','textarea','div[contenteditable="true"]'];
+      for (const s of S) { const el = document.querySelector(s); if (el && el.getClientRects().length) { el.focus(); return s; } }
+      return null; })()`).catch(() => null);
+    wc.focus();
+    clipboard.writeImage(img);
+    wc.paste();
+    await sleep(2500);
+    wc.insertText(text);
+    await sleep(700);
+    let msg;
+    if (autoSubmit) {
+      for (const type of ['keyDown', 'char', 'keyUp']) { wc.sendInputEvent({ type, keyCode: 'Return' }); await sleep(30); }
+      msg = 'Gambar dan prompt terkirim ke ' + (webSite === 'gemini' ? 'Gemini' : 'Grok') + '. Tunggu video jadi, lalu klik tombol Unduh di halaman web: video otomatis dipasang di area.';
+    } else {
+      msg = 'Gambar dan prompt sudah terisi. Tekan Kirim di halaman web, lalu unduh videonya setelah jadi.';
+    }
+    if (!sel) msg += ' (Kolom prompt tidak terdeteksi otomatis. Bila kosong, klik kolom prompt di web lalu jalankan lagi.)';
+    return { ok: true, msg };
+  } catch (e) { return { error: e.message }; }
+});
+// Cadangan: ambil video terbaru dari folder Downloads (mis. diunduh lewat browser biasa).
+ipcMain.handle('web:latest', async () => {
+  const dir = app.getPath('downloads');
+  let best = null;
+  try {
+    for (const n of fs.readdirSync(dir)) {
+      if (!VIDEO_EXT.test(n)) continue;
+      const f = path.join(dir, n), st = fs.statSync(f);
+      if (Date.now() - st.mtimeMs < 6 * 3600 * 1000 && (!best || st.mtimeMs > best.t)) best = { f, t: st.mtimeMs };
+    }
+  } catch { /* abaikan */ }
+  if (!best) return { error: 'Tidak ada video baru (6 jam terakhir) di folder Downloads.' };
+  const o = webPending; webPending = null;
+  return { ok: true, path: best.f, bytes: fs.readFileSync(best.f), regionId: o ? o.regionId : null, box: o ? o.box : null };
 });
 
 ipcMain.handle('file:reveal', (_e, p) => { shell.showItemInFolder(p); });
@@ -313,7 +446,10 @@ ipcMain.handle('app:uninstall', async () => {
   const u = await findUninstaller();
   if (!u) { shell.openExternal('ms-settings:appsfeatures'); return { ok: true }; }
   if (u.nsis) await shell.openPath(u.nsis);
-  else if (u.msi) spawn('msiexec.exe', ['/x', u.msi], { detached: true, stdio: 'ignore' }).unref();
+  else if (u.msi) {
+    // Tunggu aplikasi tertutup dulu supaya tidak ada file terpakai, dan tolak permintaan restart.
+    spawn('cmd.exe', ['/c', 'ping -n 3 127.0.0.1 >nul & msiexec.exe /x ' + u.msi + ' /norestart REBOOT=ReallySuppress'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  }
   else spawn(u.cmd, [], { shell: true, detached: true, stdio: 'ignore' }).unref();
   setTimeout(() => app.quit(), 800);
   return { ok: true };

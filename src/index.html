@@ -21,12 +21,24 @@
     <button class="tool" data-tool="wand">Tongkat ajaib</button>
   </div>
   <div class="seg">
-    <button class="op on" data-op="replace">Ganti</button>
+    <button class="op on" data-op="new">Baru</button>
     <button class="op" data-op="add">Tambah</button>
     <button class="op" data-op="subtract">Kurangi</button>
+    <button class="op" data-op="replace">Ganti</button>
   </div>
   <label>Toleransi tongkat ajaib</label><input id="tol" type="range" min="2" max="120" value="40">
   <p class="hint" id="toolHint"></p>
+  <details class="help"><summary>Pintasan mouse &amp; keyboard</summary><ul>
+    <li><b>Seret kiri</b>: gambar seleksi dengan alat yang dipilih.</li>
+    <li><b>Klik 2×</b>: Tongkat ajaib langsung di titik itu. Pada alat Poligon: menutup bentuk.</li>
+    <li><b>Ctrl + klik</b>: Tongkat ajaib. <b>Ctrl + seret</b>: Lasso bebas. Tanpa ganti alat.</li>
+    <li><b>Shift</b> + seleksi: tambahkan ke area aktif. <b>Alt</b> + seleksi: kurangi dari area aktif.</li>
+    <li><b>Klik biasa</b> pada area yang sudah ada (alat Kotak/Lasso): pilih area itu.</li>
+    <li><b>Klik kanan</b>: hapus titik poligon terakhir. <b>Enter</b>: tutup poligon. <b>Esc</b>: batal. <b>Delete</b>: hapus area aktif.</li>
+  </ul></details>
+  <label>Efek langsung untuk area baru</label>
+  <select id="defMode"></select>
+  <p class="hint"><b>Baru</b>: tiap seleksi jadi area baru, area lama tetap seperti hasil akhirnya. <b>Tambah / Kurangi / Ganti</b>: mengubah bentuk area yang sedang dipilih di daftar.</p>
   <div id="regList"></div>
   <button class="sec" id="bNew">+ Area baru</button><button class="sec" id="bDel">Hapus area</button>
   <label class="chk"><input type="checkbox" id="box" checked> Tampilkan semua seleksi</label>
@@ -34,12 +46,20 @@
 
   <h2>3 · Animasikan area terpilih</h2>
   <label>Prompt gerakan</label>
-  <textarea id="prompt"></textarea>
+  <textarea id="prompt" placeholder="Tulis gerakan yang diinginkan, mis. api lilin bergoyang natural dan realistis"></textarea>
   <p class="hint">Tips: prompt bahasa Inggris memberi hasil paling andal di Gemini.</p>
   <label>Contoh prompt</label>
-  <select id="pEx"><option value="">— pilih untuk mengisi prompt —</option><option value="text">Tulisan / teks bercahaya</option><option value="candle">Lilin / api kecil</option><option value="fire">Api unggun / perapian</option><option value="snow">Salju turun</option><option value="rain">Hujan</option><option value="smoke">Asap / kabut</option><option value="cloud">Awan bergerak</option><option value="water">Riak air</option></select>
+  <select id="pEx"><option value="">— pilih untuk mengisi prompt —</option><option value="blink">Mata berkedip natural</option><option value="text">Tulisan / teks bercahaya</option><option value="candle">Lilin / api kecil</option><option value="fire">Api unggun / perapian</option><option value="snow">Salju turun</option><option value="rain">Hujan</option><option value="smoke">Asap / kabut</option><option value="cloud">Awan bergerak</option><option value="water">Riak air</option></select>
   <label class="chk"><input type="checkbox" id="aiAuto" checked> Tambah otomatis: objek lain diam, kamera diam, loop</label>
   <label>Konteks sekitar objek (yang dilihat AI)</label><input id="ctx" type="range" min="1" max="3" step="0.1" value="1.6">
+
+  <div class="webbox">
+    <label>Jalankan langsung di web (tanpa API key)</label>
+    <select id="webSite"><option value="gemini">Gemini (gemini.google.com)</option><option value="grok">Grok Imagine (grok.com/imagine)</option></select>
+    <label class="chk"><input type="checkbox" id="webAuto" checked> Kirim otomatis (tekan Enter setelah gambar + prompt terisi)</label>
+    <button id="bWeb" disabled>▶ Jalankan di web</button>
+    <p class="hint">Login sekali di panel web (akun Gemini/Grok Anda sendiri). Gambar objek + prompt diisi otomatis. Setelah video jadi, klik <b>Unduh</b> di halaman web: video otomatis dipasang di area dan bergerak di dalam seleksi.</p>
+  </div>
 
   <label>Layanan</label>
   <select id="aiProv"><option value="gemini">Google Gemini (Omni Flash)</option><option value="xai">xAI Grok Imagine</option></select>
@@ -52,31 +72,30 @@
   <label class="chk"><input type="checkbox" id="aiLoop" checked> Jadikan loop mulus (crossfade)</label>
   <label>Crossfade (dtk)</label><input id="aiX" type="number" value="1" min="0.3" max="3" step="0.1">
   <button id="bAI" disabled>Animasikan dengan AI</button><button class="sec" id="bAIx" disabled>Batal</button>
-  <button class="sec" id="bCrop" disabled>Simpan gambar kiriman (PNG)</button>
+  <button class="sec" id="bCrop" disabled>Simpan gambar kiriman + salin prompt (untuk Gemini web)</button>
   <p class="hint">Setiap generate memakai kredit API milik Anda.</p>
 
   <h2>Atau tanpa AI</h2>
   <label class="btn" for="fVid">Pakai klip sendiri</label><input id="fVid" type="file" accept="video/*">
   <button class="sec" id="bClr" disabled>Lepas klip</button>
   <label>Efek bawaan</label>
-  <select id="mode">
-    <option value="none">Tidak ada</option>
-    <option value="snow">Salju</option>
-    <option value="rain">Hujan</option>
-    <option value="spark">Kilau / debu cahaya</option>
-    <option value="shine">Kilau menyapu (cocok untuk teks)</option>
-    <option value="pulse">Denyut cahaya (cocok untuk teks)</option>
-  </select>
+  <select id="mode"></select>
+  <p class="hint">Tip: <b>api lilin</b> → seleksi nyala api plus sedikit ruang kosong di atasnya. <b>Pohon</b> → seleksi dari tajuk sampai pangkal batang (pangkal diam, ujung bergoyang). <b>Bendera</b> → tiang di sisi kiri.</p>
   <label>Jumlah partikel</label><input id="cnt" type="range" min="20" max="600" value="180">
   <label>Kecepatan</label><input id="spd" type="range" min="1" max="8" value="3">
   <label>Tepi halus (feather)</label><input id="fth" type="range" min="0" max="40" value="4">
+  <label>Kekuatan efek</label><input id="str" type="range" min="10" max="100" value="50">
+  <label>Tutupan kelopak (efek Kedip)</label><input id="depth" type="range" min="40" max="100" value="90">
+  <p class="hint">Kedip: seleksi tiap mata sendiri dengan Lasso yang rapat, lalu pilih efek Kedip mata.</p>
 
   <h2>4 · Ekspor MP4</h2>
   <div class="grid2">
-    <div><label>Panjang loop (dtk)</label><input id="loopSec" type="number" value="8" min="2" max="60"></div>
-    <div><label>FPS</label><select id="fps"><option>24</option><option selected>30</option><option>60</option></select></div>
+    <div><label>Panjang loop</label><input id="loopSec" type="number" value="8" min="1" step="1"></div>
+    <div><label>Satuan</label><select id="loopUnit"><option value="1" selected>detik</option><option value="60">menit</option></select></div>
   </div>
-  <label>Durasi total (menit, 0 = hanya 1 loop)</label><input id="totalMin" type="number" value="0" min="0" max="600" step="0.5">
+  <label>FPS</label><select id="fps"><option>24</option><option selected>30</option><option>60</option></select>
+  <p class="hint">Maksimal 10 menit. Perekaman berjalan real-time (loop 3 menit = ±3 menit proses). Untuk video berjam-jam cukup pakai loop pendek lalu isi Durasi total.</p>
+  <label>Durasi total (menit, 0 = hanya 1 loop)</label><input id="totalMin" type="number" value="0" min="0" max="1440" step="0.5">
   <button class="sec" id="bAudio">Pilih audio (opsional)</button>
   <span id="audioName" class="hint"></span>
   <button id="bRec" disabled>Render MP4</button>
@@ -85,7 +104,16 @@
 </aside>
 <main>
   <div id="banner" class="banner">Pilih gambar untuk mulai.</div>
-  <div class="stage"><canvas id="cv" width="960" height="540"></canvas></div>
+  <div class="tabs">
+    <button class="tab on" data-tab="canvas">Kanvas</button>
+    <button class="tab" data-tab="gemini">Gemini web</button>
+    <button class="tab" data-tab="grok">Grok web</button>
+    <span class="tabact" id="webAct" hidden>
+      <button class="sec" id="wReload">⟳ Muat ulang</button>
+      <button class="sec" id="wLatest">Ambil video terbaru dari Downloads</button>
+    </span>
+  </div>
+  <div class="stage" id="stage"><canvas id="cv" width="960" height="540"></canvas></div>
   <p class="hint">Hasil AI hanya ditampilkan di dalam bentuk seleksi, jadi bagian lain yang ikut bergerak dari AI tidak akan terlihat. Biarkan jendela tetap terlihat saat render.</p>
 </main>
 <dialog id="dlg">
