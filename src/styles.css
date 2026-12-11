@@ -44,3 +44,6 @@ button.danger{background:#d64545;color:#fff}
 .banner.err{border-color:#d64545;color:#ff9b9b}
 .banner.ok{border-color:#3aa55d;color:#8fe0a8}
 @keyframes spin{to{transform:rotate(360deg)}}
+.banner .bmsg{flex:1;min-width:0}
+.banner small{opacity:.8;font-size:12px}
+.banner button{margin:0 0 0 6px;padding:5px 10px;font-size:12px;flex:none}

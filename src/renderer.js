@@ -9,13 +9,17 @@ const DEFAULT_PROMPT = 'The candle flame flickers gently and realistically, with
 let img = null, imgData = null, regions = [], active = null, nextId = 1;
 let tool = 'rect', op = 'replace';
 let drag = null, tmpPts = [], cur = null;
-let recording = false, recStart = 0, audioPath = null, aiBusy = false, aiRegionId = null, lastMsg = '';
+let recording = false, recStart = 0, audioPath = null, aiBusy = false, aiRegionId = null, lastMsg = '', aiNote = '';
 
 const A = () => regions.find((r) => r.id === active) || null;
-function setStatus(t, kind) {
-  lastMsg = t; $('status').textContent = t;
+function setStatus(t, kind, actions, detail) {
+  lastMsg = t; $('status').textContent = t + (detail ? ' — ' + detail : '');
   const k = kind || (aiBusy ? 'busy' : /^(Gagal|✗)/.test(t) ? 'err' : /^(Selesai|✓)/.test(t) ? 'ok' : '');
-  const b = $('banner'); b.textContent = t; b.className = 'banner' + (k ? ' ' + k : '');
+  const bn = $('banner'); bn.className = 'banner' + (k ? ' ' + k : ''); bn.textContent = '';
+  const m = document.createElement('span'); m.className = 'bmsg'; m.textContent = t;
+  if (detail) { const d = document.createElement('small'); m.appendChild(document.createElement('br')); d.textContent = detail; m.appendChild(d); }
+  bn.appendChild(m);
+  (actions || []).forEach((x) => { const btn = document.createElement('button'); btn.textContent = x.label; btn.onclick = x.fn; bn.appendChild(btn); });
 }
 const loopSec = () => Math.max(2, Math.min(60, +$('loopSec').value || 8));
 function rng(seed) {
@@ -205,10 +209,10 @@ $('spd').oninput = () => { const r = A(); if (r) { r.spd = +$('spd').value; r.pK
 $('fth').oninput = () => { const r = A(); if (r) { r.fth = +$('fth').value; r.maskKey = ''; } };
 
 /* ---------- klip ---------- */
-function setVideo(r, url, msg, kind) {
+function setVideo(r, url, msg, kind, actions) {
   const v = document.createElement('video');
   v.src = url; v.loop = true; v.muted = true; v.playsInline = true;
-  v.onloadeddata = () => { if (r.vid) r.vid.pause(); r.vid = v; v.play(); updateList(); syncUI(); setStatus(msg, kind); };
+  v.onloadeddata = () => { if (r.vid) r.vid.pause(); r.vid = v; v.play(); updateList(); syncUI(); setStatus(msg, kind, actions); };
 }
 $('fVid').onchange = (e) => {
   const f = e.target.files[0], r = A();
@@ -406,8 +410,31 @@ $('bUninst').onclick = async () => {
 };
 $('aiProv').onchange = fillProvider;
 $('pEx').onchange = () => { const t = EXAMPLES[$('pEx').value], r = A(); if (t && r) { r.prompt = t; $('prompt').value = t; } };
-window.api.onAiStatus((t) => setStatus(t));
+window.api.onAiStatus((t) => setStatus(t, undefined, undefined, aiNote ? 'Prompt terkirim: «' + aiNote + '»' : ''));
 $('bAIx').onclick = () => window.api.aiCancel();
+
+function explainError(raw, prov) {
+  const useFx = () => {
+    const r = A(); if (!r) return;
+    r.mode = 'shine'; r.pKey = ''; $('mode').value = 'shine'; updateList();
+    setStatus('Selesai: efek "Kilau menyapu" (gratis) dipasang dan langsung terlihat di area.', 'ok');
+  };
+  const other = prov === 'gemini' ? 'xai' : 'gemini';
+  const swap = () => { $('aiProv').value = other; fillProvider(); openSettings(); };
+  const acts = [{ label: 'Pakai efek bawaan (gratis)', fn: useFx }, { label: 'Pindah ke ' + (other === 'xai' ? 'Grok' : 'Gemini'), fn: swap }];
+  const name = prov === 'gemini' ? 'Gemini Omni' : 'Grok Imagine';
+  if (/429/.test(raw) && /free tier|limit: 0/i.test(raw))
+    return { msg: 'Akun API Gemini kamu masih Free Tier, dan model video ' + name + ' tidak tersedia di tier gratis (limit 0). Aktifkan billing/upgrade di aistudio.google.com, atau pakai Grok, atau efek bawaan yang gratis.', actions: acts, raw: true };
+  if (/429/.test(raw))
+    return { msg: 'Batas permintaan atau kuota API tercapai. Tunggu beberapa menit lalu coba lagi, atau cek kuota dan saldo akun.', actions: acts, raw: true };
+  if (/HTTP (401|403)|API key|permission/i.test(raw))
+    return { msg: 'API key ditolak atau tidak punya akses ke model video ini. Cek key di Pengaturan (ada tombol Tes koneksi).', actions: [{ label: 'Buka Pengaturan', fn: openSettings }, ...acts.slice(0, 1)], raw: true };
+  if (/HTTP 404/.test(raw))
+    return { msg: 'Model tidak ditemukan untuk akun ini. Coba model lain atau layanan lain.', actions: acts, raw: true };
+  if (/HTTP 400/.test(raw) && /safety|blocked|policy|moderasi/i.test(raw))
+    return { msg: 'Permintaan diblokir oleh filter keamanan. Ubah area seleksi atau prompt-nya.', actions: [], raw: true };
+  return { msg: raw, actions: [], raw: false };
+}
 
 // Kotak kiriman: sekitar objek + konteks, dengan rasio yang didukung layanan.
 function buildSend(r, list, ctxF) {
@@ -451,17 +478,21 @@ $('bAI').onclick = async () => {
   const blob = await new Promise((res) => renderSend(box).toBlob(res, 'image/png'));
   const prompt = r.prompt.trim() + ($('aiAuto').checked ? SUFFIX : '');
   const dur = Math.max(3, Math.min(15, Math.round(+$('aiDur').value || 6)));
-  aiBusy = true; aiRegionId = r.id; $('bAI').disabled = true; $('bAIx').disabled = false; setStatus('Menyiapkan gambar dan mengirim ke ' + (prov === 'gemini' ? 'Gemini' : 'Grok') + '…');
+  aiNote = r.prompt.trim().slice(0, 140);
+  aiBusy = true; aiRegionId = r.id; $('bAI').disabled = true; $('bAIx').disabled = false; setStatus('Prompt sudah dikirim ke ' + (prov === 'gemini' ? 'Gemini' : 'Grok') + '. Menunggu video jadi…', 'busy', null, 'Prompt terkirim: «' + aiNote + '»');
   const res = await window.api.aiGenerate({
     provider: prov, model: $('aiModel').value, prompt, image: await blob.arrayBuffer(),
     aspect: aspect.k, resolution: $('aiRes').value, duration: dur,
     loop: $('aiLoop').checked, xfade: +$('aiX').value || 1
   });
-  aiBusy = false; aiRegionId = null; $('bAIx').disabled = true; syncUI();
-  if (res.error) { setStatus('Gagal: ' + res.error, 'err'); return; }
+  aiBusy = false; aiRegionId = null; aiNote = ''; $('bAIx').disabled = true; syncUI();
+  if (res.error) { const f = explainError(res.error, prov); setStatus('Gagal: ' + f.msg, 'err', f.actions, f.raw ? 'Detail: ' + res.error : ''); return; }
   if (!regions.includes(r)) return;
   r.box = box;
-  setVideo(r, URL.createObjectURL(new Blob([res.bytes], { type: 'video/mp4' })), r.name + ': klip AI terpasang dan tampil di dalam bentuk seleksi. Tersimpan di ' + res.path, 'ok');
+  $('hideSel').checked = true;
+  setVideo(r, URL.createObjectURL(new Blob([res.bytes], { type: 'video/mp4' })),
+    'Selesai! Hasil AI langsung tampil bergerak di dalam bentuk seleksi (garis seleksi disembunyikan). Tersimpan di ' + res.path, 'ok',
+    [{ label: 'Tampilkan garis seleksi', fn: () => { $('hideSel').checked = false; setStatus('Garis seleksi ditampilkan.'); } }]);
 };
 
 /* ---------- ekspor ---------- */

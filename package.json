@@ -1,6 +1,6 @@
 {
   "name": "region-animator",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Region Animator - pilih objek di gambar, animasikan dengan Gemini/Grok atau efek bawaan, ekspor MP4 loop",
   "main": "src/main.js",
   "author": "Region Animator",
@@ -26,8 +26,8 @@
     ],
     "win": {
       "target": [
-        "msi",
-        "nsis"
+        "nsis",
+        "msi-wrapped"
       ],
       "icon": "icon.ico"
     },
@@ -38,16 +38,16 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "uninstallDisplayName": "Region Animator",
-      "artifactName": "RegionAnimator-Setup-${version}-x64.exe"
-    },
-    "msi": {
-      "oneClick": false,
+      "artifactName": "RegionAnimator-Setup-${version}-x64.exe",
       "perMachine": false,
+      "allowElevation": true
+    },
+    "msiWrapped": {
+      "upgradeCode": "CB0F9B59-73EC-4433-8836-A72914A48F2C",
+      "impersonate": false,
+      "warningsAsErrors": false,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "runAfterFinish": true,
-      "warningsAsErrors": false,
-      "upgradeCode": "CB0F9B59-73EC-4433-8836-A72914A48F2C",
       "artifactName": "RegionAnimator-${version}-x64.msi"
     }
   },
@@ -56,6 +56,6 @@
   },
   "devDependencies": {
     "electron": "^38.0.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^26.0.0"
   }
 }

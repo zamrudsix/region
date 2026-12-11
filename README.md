@@ -1,4 +1,4 @@
-# Region Animator v1.4.0
+# Region Animator v1.5.0
 
 Aplikasi desktop (Electron) untuk menganimasikan **sebagian** gambar, lalu mengekspornya sebagai MP4 loop.
 
@@ -20,7 +20,7 @@ Aplikasi desktop (Electron) untuk menganimasikan **sebagian** gambar, lalu menge
 
 | Layanan | Model | Catatan |
 |---|---|---|
-| Google Gemini | `gemini-omni-1.2-flash` | Endpoint `v1beta/interactions`. Model Veo 3.1 Preview sudah dimatikan Google pada 22 Okt 2026. Rasio output 16:9 atau 9:16. |
+| Google Gemini | `gemini-omni-1.2-flash` | **Butuh akun berbayar** (Free Tier mengembalikan error 429, limit 0). Endpoint `v1beta/interactions`. Model Veo 3.1 Preview sudah dimatikan Google pada 22 Okt 2026. Rasio output 16:9 atau 9:16. |
 | xAI Grok | `grok-imagine-video-1.5`, `grok-imagine-video-1.5-lite` | Endpoint `v1/videos/generations`. Rasio output mengikuti gambar crop. |
 
 - API key disimpan **terenkripsi** (Windows DPAPI lewat `safeStorage`) di folder data aplikasi dan tidak pernah dikirim ke jendela antarmuka.
@@ -44,8 +44,10 @@ npm run dist
 
 Hasil di folder `release/`:
 
-- `RegionAnimator-1.4.0-x64.msi` — installer **MSI**
-- `RegionAnimator-Setup-1.4.0-x64.exe` — installer NSIS (alternatif)
+- `RegionAnimator-Setup-1.5.0-x64.exe` — installer dengan wizard: pilih **untuk semua pengguna / hanya saya**, lalu **pilih folder instalasi** (tombol Browse).
+- `RegionAnimator-1.5.0-x64.msi` — pembungkus MSI yang menjalankan wizard yang sama (cocok untuk deployment Group Policy/Intune). Untuk instalasi senyap ke folder tertentu, set `msiWrapped.wrappedInstallerArgs` di `package.json`, misalnya `"/S /D=C:\\Apps\\RegionAnimator"`.
+
+> MSI native bawaan electron-builder tidak punya halaman pilih folder, karena itu target `msi` diganti `msi-wrapped`.
 
 ### API key
 
@@ -55,7 +57,7 @@ Klik tombol **⚙ API Key & Pengaturan** di kiri atas aplikasi, tempel key Gemin
 
 - Dari dalam aplikasi: **⚙ API Key & Pengaturan → Uninstall Region Animator…** (aplikasi menutup diri lalu menjalankan uninstaller bawaan).
 - Dari Windows: **Settings → Apps → Installed apps → Region Animator → Uninstall**.
-- Lewat terminal untuk MSI: `msiexec /x RegionAnimator-1.4.0-x64.msi`.
+- Lewat terminal untuk MSI: `msiexec /x RegionAnimator-1.5.0-x64.msi`.
 - Installer NSIS membuat `Uninstall Region Animator.exe` di folder instalasi dan ikut menghapus data aplikasi (termasuk API key). Pada MSI, data di `%APPDATA%\region-animator` tetap tersisa dan bisa dihapus manual.
 
 ## Build otomatis di GitHub
@@ -65,8 +67,8 @@ Klik tombol **⚙ API Key & Pengaturan** di kiri atas aplikasi, tempel key Gemin
 3. Atau buat rilis dengan tag:
 
 ```bash
-git tag v1.4.0
-git push origin v1.4.0
+git tag v1.5.0
+git push origin v1.5.0
 ```
 
 File `.msi` dan `.exe` otomatis terlampir di halaman **Releases**.
