@@ -1,4 +1,4 @@
-# Region Animator v1.3.0
+# Region Animator v1.4.0
 
 Aplikasi desktop (Electron) untuk menganimasikan **sebagian** gambar, lalu mengekspornya sebagai MP4 loop.
 
@@ -44,8 +44,8 @@ npm run dist
 
 Hasil di folder `release/`:
 
-- `RegionAnimator-1.3.0-x64.msi` — installer **MSI**
-- `RegionAnimator-Setup-1.3.0-x64.exe` — installer NSIS (alternatif)
+- `RegionAnimator-1.4.0-x64.msi` — installer **MSI**
+- `RegionAnimator-Setup-1.4.0-x64.exe` — installer NSIS (alternatif)
 
 ### API key
 
@@ -55,7 +55,7 @@ Klik tombol **⚙ API Key & Pengaturan** di kiri atas aplikasi, tempel key Gemin
 
 - Dari dalam aplikasi: **⚙ API Key & Pengaturan → Uninstall Region Animator…** (aplikasi menutup diri lalu menjalankan uninstaller bawaan).
 - Dari Windows: **Settings → Apps → Installed apps → Region Animator → Uninstall**.
-- Lewat terminal untuk MSI: `msiexec /x RegionAnimator-1.3.0-x64.msi`.
+- Lewat terminal untuk MSI: `msiexec /x RegionAnimator-1.4.0-x64.msi`.
 - Installer NSIS membuat `Uninstall Region Animator.exe` di folder instalasi dan ikut menghapus data aplikasi (termasuk API key). Pada MSI, data di `%APPDATA%\region-animator` tetap tersisa dan bisa dihapus manual.
 
 ## Build otomatis di GitHub
@@ -65,8 +65,8 @@ Klik tombol **⚙ API Key & Pengaturan** di kiri atas aplikasi, tempel key Gemin
 3. Atau buat rilis dengan tag:
 
 ```bash
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 File `.msi` dan `.exe` otomatis terlampir di halaman **Releases**.

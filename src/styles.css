@@ -38,3 +38,9 @@ dialog h3{margin:0 0 6px}dialog h4{margin:16px 0 4px;color:var(--acc)}
 dialog input[type=password]{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px;font:inherit}
 .krow{margin-top:6px}
 button.danger{background:#d64545;color:#fff}
+.banner{min-height:36px;margin-bottom:10px;padding:8px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);color:var(--muted);font-size:13px;display:flex;align-items:center;gap:10px;max-height:120px;overflow:auto;word-break:break-word}
+.banner.busy{border-color:var(--acc);color:var(--text)}
+.banner.busy::before{content:"";flex:none;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:spin .8s linear infinite}
+.banner.err{border-color:#d64545;color:#ff9b9b}
+.banner.ok{border-color:#3aa55d;color:#8fe0a8}
+@keyframes spin{to{transform:rotate(360deg)}}

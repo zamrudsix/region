@@ -9,10 +9,14 @@ const DEFAULT_PROMPT = 'The candle flame flickers gently and realistically, with
 let img = null, imgData = null, regions = [], active = null, nextId = 1;
 let tool = 'rect', op = 'replace';
 let drag = null, tmpPts = [], cur = null;
-let recording = false, recStart = 0, audioPath = null, aiBusy = false;
+let recording = false, recStart = 0, audioPath = null, aiBusy = false, aiRegionId = null, lastMsg = '';
 
 const A = () => regions.find((r) => r.id === active) || null;
-const setStatus = (t) => { $('status').textContent = t; };
+function setStatus(t, kind) {
+  lastMsg = t; $('status').textContent = t;
+  const k = kind || (aiBusy ? 'busy' : /^(Gagal|✗)/.test(t) ? 'err' : /^(Selesai|✓)/.test(t) ? 'ok' : '');
+  const b = $('banner'); b.textContent = t; b.className = 'banner' + (k ? ' ' + k : '');
+}
 const loopSec = () => Math.max(2, Math.min(60, +$('loopSec').value || 8));
 function rng(seed) {
   return function () {
@@ -42,7 +46,7 @@ function newRegion() {
   const r = {
     id: nextId, name: 'Area ' + nextId, sel: sc, bbox: null, box: null, ver: 0,
     prompt: DEFAULT_PROMPT, vid: null, mode: 'none', cnt: 180, spd: 3, fth: 4,
-    parts: [], pKey: '', mask: null, maskKey: '', tint: null
+    parts: [], pKey: '', mask: null, maskKey: '', tint: null, outline: null
   };
   nextId++; regions.push(r); active = r.id; return r;
 }
@@ -69,7 +73,7 @@ function applySel(r, paint) {
   c.save(); c.fillStyle = '#fff';
   c.globalCompositeOperation = op === 'subtract' ? 'destination-out' : 'source-over';
   paint(c); c.restore();
-  r.ver++; r.tint = null; r.mask = null; r.maskKey = ''; r.parts = []; r.pKey = '';
+  r.ver++; r.tint = null; r.outline = null; r.mask = null; r.maskKey = ''; r.parts = []; r.pKey = '';
   computeBBox(r);
   if (!r.bbox) {
     regions = regions.filter((x) => x !== r); active = null;
@@ -201,10 +205,10 @@ $('spd').oninput = () => { const r = A(); if (r) { r.spd = +$('spd').value; r.pK
 $('fth').oninput = () => { const r = A(); if (r) { r.fth = +$('fth').value; r.maskKey = ''; } };
 
 /* ---------- klip ---------- */
-function setVideo(r, url, msg) {
+function setVideo(r, url, msg, kind) {
   const v = document.createElement('video');
   v.src = url; v.loop = true; v.muted = true; v.playsInline = true;
-  v.onloadeddata = () => { if (r.vid) r.vid.pause(); r.vid = v; v.play(); updateList(); syncUI(); setStatus(msg); };
+  v.onloadeddata = () => { if (r.vid) r.vid.pause(); r.vid = v; v.play(); updateList(); syncUI(); setStatus(msg, kind); };
 }
 $('fVid').onchange = (e) => {
   const f = e.target.files[0], r = A();
@@ -239,6 +243,22 @@ function drawParts(r, b, p) {
     }
   }
 }
+function drawFx(r, b, p) {
+  lctx.drawImage(img, b.x, b.y, b.w, b.h, 0, 0, b.w, b.h);
+  if (r.mode === 'shine') {
+    const q = (p * Math.max(1, Math.round(r.spd / 3))) % 1;
+    const bw = b.w * 0.35, k = -0.35, xs = -bw, xe = b.w - k * b.h;
+    const x = xs + q * (xe - xs);
+    lctx.save(); lctx.globalCompositeOperation = 'lighter'; lctx.transform(1, 0, k, 1, 0, 0);
+    const g = lctx.createLinearGradient(x, 0, x + bw, 0);
+    g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.5, 'rgba(255,255,255,0.8)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+    lctx.fillStyle = g; lctx.fillRect(x, 0, bw, b.h); lctx.restore();
+  } else {
+    lctx.save(); lctx.globalCompositeOperation = 'lighter';
+    lctx.fillStyle = 'rgba(255,255,255,' + (0.3 * (0.5 - 0.5 * Math.cos(6.283 * p))) + ')';
+    lctx.fillRect(0, 0, b.w, b.h); lctx.restore();
+  }
+}
 function getMask(r, b) {
   const key = r.ver + '|' + b.x + ',' + b.y + ',' + b.w + ',' + b.h + '|' + r.fth;
   if (r.mask && r.maskKey === key) return r.mask;
@@ -259,7 +279,8 @@ function drawRegion(r, now) {
   }
   if (fx) {
     const T = loopSec(), el = recording ? (now - recStart) / 1000 : (now - t0) / 1000;
-    drawParts(r, b, (el / T) % 1);
+    if (r.mode === 'shine' || r.mode === 'pulse') drawFx(r, b, (el / T) % 1);
+    else drawParts(r, b, (el / T) % 1);
   }
   lctx.globalCompositeOperation = 'destination-in';
   lctx.drawImage(getMask(r, b), 0, 0);
@@ -273,19 +294,41 @@ function getTint(r) {
   c.globalCompositeOperation = 'source-in'; c.fillStyle = '#f5a623'; c.fillRect(0, 0, t.width, t.height);
   r.tint = t; return t;
 }
-function drawOverlay() {
-  const lw = Math.max(2, cv.width / 600);
-  ctx.save(); ctx.lineWidth = lw; ctx.setLineDash([8 * lw / 2, 6 * lw / 2]);
+function getOutline(r) {
+  if (r.outline) return r.outline;
+  const w = r.sel.width, h = r.sel.height, d = Math.max(2, Math.round(w / 700));
+  const e = document.createElement('canvas'); e.width = w; e.height = h;
+  const c = e.getContext('2d'); c.drawImage(r.sel, 0, 0); c.globalCompositeOperation = 'destination-in';
+  for (const [dx, dy] of [[d, 0], [-d, 0], [0, d], [0, -d]]) c.drawImage(r.sel, dx, dy);
+  const o = document.createElement('canvas'); o.width = w; o.height = h;
+  const oc = o.getContext('2d'); oc.drawImage(r.sel, 0, 0);
+  oc.globalCompositeOperation = 'destination-out'; oc.drawImage(e, 0, 0);
+  oc.globalCompositeOperation = 'source-in'; oc.fillStyle = '#f5a623'; oc.fillRect(0, 0, w, h);
+  r.outline = o; return o;
+}
+function drawOverlay(now) {
+  const hide = $('hideSel').checked, lw = Math.max(2, cv.width / 600);
+  ctx.save();
   for (const r of regions) {
     if (!r.bbox) continue;
-    const on = r.id === active;
-    if (!on && !$('box').checked) continue;
-    ctx.globalAlpha = on ? 0.38 : 0.16; ctx.drawImage(getTint(r), 0, 0);
-    ctx.globalAlpha = 1; ctx.strokeStyle = on ? '#f5a623' : '#9a9aa3';
-    ctx.strokeRect(r.bbox.x, r.bbox.y, r.bbox.w, r.bbox.h);
-    if (on && r.box) { ctx.strokeStyle = '#4aa3ff'; ctx.strokeRect(r.box.x, r.box.y, r.box.w, r.box.h); }
+    const on = r.id === active, busy = aiBusy && r.id === aiRegionId;
+    if ((hide || (!on && !$('box').checked)) && !busy) continue;
+    ctx.globalAlpha = busy ? 0.25 + 0.2 * Math.sin(now / 250) : on ? 0.32 : 0.14;
+    ctx.drawImage(getTint(r), 0, 0);
+    ctx.globalAlpha = on || busy ? 1 : 0.55;
+    ctx.drawImage(getOutline(r), 0, 0);
+    if (busy) {
+      const fs = Math.max(16, Math.round(cv.width / 64));
+      ctx.globalAlpha = 1; ctx.font = '600 ' + fs + 'px "Segoe UI",system-ui,sans-serif';
+      const text = '⏳ ' + lastMsg, tw = ctx.measureText(text).width;
+      const cx = Math.min(cv.width - tw / 2 - 14, Math.max(tw / 2 + 14, r.bbox.x + r.bbox.w / 2));
+      const cy = r.bbox.y > fs * 3 ? r.bbox.y - fs : r.bbox.y + r.bbox.h + fs * 1.6;
+      ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillRect(cx - tw / 2 - 10, cy - fs, tw + 20, fs * 1.8);
+      ctx.fillStyle = '#f5a623'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(text, cx, cy - fs + fs * 0.9);
+    }
   }
-  ctx.strokeStyle = '#ffffff';
+  ctx.globalAlpha = 1; ctx.lineWidth = lw; ctx.setLineDash([8, 6]); ctx.strokeStyle = '#ffffff';
   if (tmpPts.length) {
     ctx.beginPath();
     if (tool === 'rect') { const a = tmpPts[0], b = tmpPts[1]; ctx.rect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y)); }
@@ -298,7 +341,7 @@ function frame(now) {
   if (img) {
     ctx.drawImage(img, 0, 0);
     for (const r of regions) drawRegion(r, now);
-    if (!recording) drawOverlay();
+    if (!recording) drawOverlay(now);
   } else {
     ctx.fillStyle = '#111'; ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.fillStyle = '#888'; ctx.font = '20px system-ui'; ctx.textAlign = 'center';
@@ -319,6 +362,7 @@ const ASPECTS = {
   xai: [{ k: '16:9', v: 16 / 9 }, { k: '9:16', v: 9 / 16 }, { k: '1:1', v: 1 }, { k: '4:3', v: 4 / 3 }, { k: '3:4', v: 3 / 4 }]
 };
 const EXAMPLES = {
+  text: 'The letters glow with a soft pulsing neon light and a bright shine sweeps across them, keeping the exact same shapes and colors.',
   candle: 'The candle flame flickers gently and realistically, with soft natural movement and subtle changes in its glow.',
   fire: 'The flames dance naturally and realistically, with embers and a softly changing warm glow.',
   snow: 'Snow falls gently and continuously, drifting slowly in the wind.',
@@ -407,17 +451,17 @@ $('bAI').onclick = async () => {
   const blob = await new Promise((res) => renderSend(box).toBlob(res, 'image/png'));
   const prompt = r.prompt.trim() + ($('aiAuto').checked ? SUFFIX : '');
   const dur = Math.max(3, Math.min(15, Math.round(+$('aiDur').value || 6)));
-  aiBusy = true; $('bAI').disabled = true; $('bAIx').disabled = false; setStatus('Menyiapkan…');
+  aiBusy = true; aiRegionId = r.id; $('bAI').disabled = true; $('bAIx').disabled = false; setStatus('Menyiapkan gambar dan mengirim ke ' + (prov === 'gemini' ? 'Gemini' : 'Grok') + '…');
   const res = await window.api.aiGenerate({
     provider: prov, model: $('aiModel').value, prompt, image: await blob.arrayBuffer(),
     aspect: aspect.k, resolution: $('aiRes').value, duration: dur,
     loop: $('aiLoop').checked, xfade: +$('aiX').value || 1
   });
-  aiBusy = false; $('bAIx').disabled = true; syncUI();
-  if (res.error) { setStatus('Gagal: ' + res.error); return; }
+  aiBusy = false; aiRegionId = null; $('bAIx').disabled = true; syncUI();
+  if (res.error) { setStatus('Gagal: ' + res.error, 'err'); return; }
   if (!regions.includes(r)) return;
   r.box = box;
-  setVideo(r, URL.createObjectURL(new Blob([res.bytes], { type: 'video/mp4' })), r.name + ': klip AI terpasang. Tersimpan di ' + res.path);
+  setVideo(r, URL.createObjectURL(new Blob([res.bytes], { type: 'video/mp4' })), r.name + ': klip AI terpasang dan tampil di dalam bentuk seleksi. Tersimpan di ' + res.path, 'ok');
 };
 
 /* ---------- ekspor ---------- */

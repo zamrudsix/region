@@ -30,12 +30,14 @@
   <div id="regList"></div>
   <button class="sec" id="bNew">+ Area baru</button><button class="sec" id="bDel">Hapus area</button>
   <label class="chk"><input type="checkbox" id="box" checked> Tampilkan semua seleksi</label>
+  <label class="chk"><input type="checkbox" id="hideSel"> Sembunyikan garis seleksi (pratinjau hasil)</label>
 
   <h2>3 · Animasikan area terpilih</h2>
   <label>Prompt gerakan</label>
   <textarea id="prompt"></textarea>
+  <p class="hint">Tips: prompt bahasa Inggris memberi hasil paling andal di Gemini.</p>
   <label>Contoh prompt</label>
-  <select id="pEx"><option value="">— pilih untuk mengisi prompt —</option><option value="candle">Lilin / api kecil</option><option value="fire">Api unggun / perapian</option><option value="snow">Salju turun</option><option value="rain">Hujan</option><option value="smoke">Asap / kabut</option><option value="cloud">Awan bergerak</option><option value="water">Riak air</option></select>
+  <select id="pEx"><option value="">— pilih untuk mengisi prompt —</option><option value="text">Tulisan / teks bercahaya</option><option value="candle">Lilin / api kecil</option><option value="fire">Api unggun / perapian</option><option value="snow">Salju turun</option><option value="rain">Hujan</option><option value="smoke">Asap / kabut</option><option value="cloud">Awan bergerak</option><option value="water">Riak air</option></select>
   <label class="chk"><input type="checkbox" id="aiAuto" checked> Tambah otomatis: objek lain diam, kamera diam, loop</label>
   <label>Konteks sekitar objek (yang dilihat AI)</label><input id="ctx" type="range" min="1" max="3" step="0.1" value="1.6">
 
@@ -62,6 +64,8 @@
     <option value="snow">Salju</option>
     <option value="rain">Hujan</option>
     <option value="spark">Kilau / debu cahaya</option>
+    <option value="shine">Kilau menyapu (cocok untuk teks)</option>
+    <option value="pulse">Denyut cahaya (cocok untuk teks)</option>
   </select>
   <label>Jumlah partikel</label><input id="cnt" type="range" min="20" max="600" value="180">
   <label>Kecepatan</label><input id="spd" type="range" min="1" max="8" value="3">
@@ -80,6 +84,7 @@
   <div id="status"></div>
 </aside>
 <main>
+  <div id="banner" class="banner">Pilih gambar untuk mulai.</div>
   <div class="stage"><canvas id="cv" width="960" height="540"></canvas></div>
   <p class="hint">Hasil AI hanya ditampilkan di dalam bentuk seleksi, jadi bagian lain yang ikut bergerak dari AI tidak akan terlihat. Biarkan jendela tetap terlihat saat render.</p>
 </main>

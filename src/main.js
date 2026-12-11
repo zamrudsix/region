@@ -141,15 +141,21 @@ async function genGemini(key, req, img, signal) {
     model: req.model || 'gemini-omni-1.2-flash',
     input: [
       { type: 'image', data: img.toString('base64'), mime_type: 'image/png' },
-      { type: 'text', text: req.prompt }
+      { type: 'text', text: 'Animate this exact image, using it as the first frame with the same framing, composition and details. ' + req.prompt + ' No dialogue.' }
     ],
-    response_format: { type: 'video', delivery: 'uri', aspect_ratio: req.aspect, resolution: req.resolution, duration: req.duration + 's' }
+    response_format: { type: 'video', delivery: 'uri', aspect_ratio: req.aspect, resolution: req.resolution, duration: req.duration + 's' },
+    generation_config: { video_config: { task: 'image_to_video' } }
   };
   const stop = ticker('Gemini sedang membuat video…');
   let j;
   try {
-    const r = await fetch(base + '/interactions', { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
-    j = await readJson(r);
+    const post = (b) => fetch(base + '/interactions', { method: 'POST', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: JSON.stringify(b), signal });
+    try { j = await readJson(await post(body)); }
+    catch (e) {
+      if (!/HTTP 400/.test(e.message) || !/video_config|task|generation_config/i.test(e.message)) throw e;
+      delete body.generation_config;
+      j = await readJson(await post(body));
+    }
   } finally { stop(); }
   const v = findVideo(j);
   if (!v) throw new Error('Gemini tidak mengembalikan video: ' + JSON.stringify(j).slice(0, 300));
@@ -225,7 +231,8 @@ ipcMain.handle('ai:generate', async (_e, req) => {
     }
     return { ok: true, path: file, bytes: fs.readFileSync(file) };
   } catch (e) {
-    return { error: e.name === 'AbortError' ? 'Dibatalkan.' : e.message };
+    const cause = e.cause ? ' (' + (e.cause.code || e.cause.message) + ')' : '';
+    return { error: e.name === 'AbortError' ? 'Dibatalkan.' : e.message + cause };
   } finally { aiAbort = null; }
 });
 ipcMain.handle('ai:cancel', () => { if (aiAbort) aiAbort.abort(); });
